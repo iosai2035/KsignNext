@@ -107,10 +107,17 @@ jobs:
         # (one timeout mechanism: this step's timeout-minutes: 30 — the
         # old manual 12-minute deadline + kill loop is gone, B-J2) and
         # the judge parses the canonical "Executed N tests, with M
-        # failures" summary: it fails when no summary exists, when M
-        # != 0, or when N != the test-method count computed from
-        # source. A green run now proves every test executed and
-        # passed. (xcodebuild writes "Test case" with a lowercase c.)
+        # failures" summary when present: it fails when M != 0 or when
+        # N != the test-method count computed from source. But Xcode
+        # 26.2's `xcodebuild test-without-building` never prints that
+        # summary in this stream (verified: 0 matches in runs #211,
+        # #213 and #214 — the summary lives only in the .xcresult), so
+        # a fallback counts the per-test "Test case ... passed/failed"
+        # lines instead and passes only when the SUCCEEDED marker is
+        # present, no test failed, and the count equals the expected
+        # count — the same strictness against partial execution. A
+        # green run now proves every test executed and passed.
+        # (xcodebuild writes "Test case" with a lowercase c.)
         timeout-minutes: 30
         run: |
           python3 - <<'PY'
@@ -140,14 +147,43 @@ jobs:
           import os, re, sys
           expected = int(os.environ["EXPECTED"])
           text = open("build/test.log", errors="replace").read()
+          # Path 1 — canonical summary line. Some Xcode versions print
+          # "Executed N tests, with M failures" at the end of the run;
+          # when it is present it is used exactly as before.
           found = re.findall(r"Executed (\d+) tests, with (\d+) failures", text)
-          if not found:
-              print("No test summary found in build/test.log — test execution did not complete.")
+          if found:
+              total, failures = map(int, found[-1])
+              print(f"Test summary (last): executed {total}, failures {failures}; expected {expected} tests.")
+              if failures != 0:
+                  print(f"FAIL: {failures} test failure(s).")
+                  sys.exit(1)
+              if total != expected:
+                  print(f"FAIL: only {total} of {expected} tests executed — partial execution.")
+                  sys.exit(1)
+              print("All tests executed and passed.")
+              sys.exit(0)
+          # Path 2 — fallback: Xcode 26.2's `xcodebuild
+          # test-without-building` never prints the "Executed N tests"
+          # summary in this stream (the summary lives only in the
+          # .xcresult), so count the per-test result lines instead.
+          # The verdict word is matched without requiring the trailing
+          # " on ..." because stdout/stderr interleaving can swallow
+          # it (one garbled line per run, e.g. "...' passed2026-11-29
+          # ..."). Strictness is the same as path 1: the run passes
+          # only if the SUCCEEDED marker is present, no test failed,
+          # and the counted tests equal the expected count — a
+          # mid-suite kill fails on the missing marker and on the
+          # count, exactly as B-J1 requires.
+          verdicts = re.findall(r"^Test case '[^']+' (passed|failed)", text, re.MULTILINE)
+          passed = verdicts.count("passed")
+          failed = verdicts.count("failed")
+          total = passed + failed
+          print(f"Test case lines: passed {passed}, failed {failed}, total {total}; expected {expected} tests.")
+          if failed != 0:
+              print(f"FAIL: {failed} test failure(s).")
               sys.exit(1)
-          total, failures = map(int, found[-1])
-          print(f"Test summary (last): executed {total}, failures {failures}; expected {expected} tests.")
-          if failures != 0:
-              print(f"FAIL: {failures} test failure(s).")
+          if "** TEST EXECUTE SUCCEEDED **" not in text:
+              print("FAIL: no '** TEST EXECUTE SUCCEEDED **' marker — test execution did not complete successfully.")
               sys.exit(1)
           if total != expected:
               print(f"FAIL: only {total} of {expected} tests executed — partial execution.")
