@@ -697,6 +697,17 @@ public final class ArchiveEngine {
         guard entry.compressedSize <= FileSystemManager.maxSingleFileBytes else {
             throw AppError.ipa(.sizeLimitExceeded(limit: FileSystemManager.maxSingleFileBytes, actual: entry.compressedSize))
         }
+        // A zero-byte entry has no payload to read: return empty without
+        // asking the OS to read 0 bytes. FileHandle.read(upToCount: 0) is
+        // an implementation-defined edge case (it can return nil on some
+        // Foundation builds, which the guard below turns into a spurious
+        // "Cannot read entry" failure) — and this is the diagnosed cause
+        // of testCreateArchive_deflatedRoundTrip's failure, by elimination
+        // the only zero-byte read in the whole suite. Nothing is weakened:
+        // readEntryData still verifies decoded.count == uncompressedSize
+        // and the CRC-32 downstream, so a corrupt zero-size claim still
+        // throws there.
+        if entry.compressedSize == 0 { return Data() }
         let handle: FileHandle
         do { handle = try FileHandle(forReadingFrom: archiveURL) } catch {
             throw AppError.ipa(.fileNotFound(path: archiveURL.path))
