@@ -10,6 +10,7 @@ SPM packages (pinned as upToNextMajor — resolved by Xcode on macOS):
   ZIPFoundation  https://github.com/weichsel/ZIPFoundation  (MIT)
   SWCompression  https://github.com/tsolomko/SWCompression  (MIT)
   swift-nio      https://github.com/apple/swift-nio          (Apache-2.0)
+  swift-nio-ssl  https://github.com/apple/swift-nio-ssl      (Apache-2.0)
   swift-crypto   https://github.com/apple/swift-crypto       (Apache-2.0)
   OpenSSL        https://github.com/krzyzanowskim/OpenSSL-Package
                  (OpenSSL license; prebuilt XCFramework for iOS arm64 +
@@ -35,6 +36,7 @@ SPM = [
     ("https://github.com/tsolomko/SWCompression", "4.8.0", "SWCompression", "SWCompression"),
     ("https://github.com/apple/swift-nio", "2.0.0", "NIO", "swift-nio"),
     ("https://github.com/apple/swift-nio", "2.0.0", "NIOHTTP1", "swift-nio"),
+    ("https://github.com/apple/swift-nio-ssl", "2.0.0", "NIOSSL", "swift-nio-ssl"),
     ("https://github.com/apple/swift-crypto", "3.0.0", "Crypto", "swift-crypto"),
     ("https://github.com/krzyzanowskim/OpenSSL-Package", "3.6.5000", "OpenSSL", "OpenSSL-Package"),
 ]
@@ -407,7 +409,7 @@ def main():
         "ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME": "AccentColor",
         "CODE_SIGN_ENTITLEMENTS": "SupportingFiles/KsignNext.entitlements",
         "CODE_SIGN_STYLE": "Automatic",
-        "CURRENT_PROJECT_VERSION": "6",
+        "CURRENT_PROJECT_VERSION": "7",
         "DEVELOPMENT_TEAM": "",
         "GENERATE_INFOPLIST_FILE": "NO",
         "INFOPLIST_FILE": "SupportingFiles/Info.plist",
@@ -491,7 +493,7 @@ def main():
             "CLANG_ANALYZER_NONNULL": "YES",
             "CLANG_CXX_LANGUAGE_STANDARD": '"gnu++20"',
             "CLANG_ENABLE_MODULES": "YES",
-            "CURRENT_PROJECT_VERSION": "6",
+            "CURRENT_PROJECT_VERSION": "7",
             "DEBUG_INFORMATION_FORMAT": "dwarf" if cfg == "Debug" else '"dwarf-with-dsym"',
             "GCC_C_LANGUAGE_STANDARD": "gnu11",
             "MARKETING_VERSION": "1.0",
