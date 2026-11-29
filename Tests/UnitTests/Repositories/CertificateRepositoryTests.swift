@@ -26,12 +26,15 @@ final class CertificateRepositoryTests: XCTestCase {
         try await repository.save(model)
         let fetched = try await repository.fetch(id: model.id)
         XCTAssertEqual(fetched, model)
-        XCTAssertEqual(try await repository.fetchAll().count, 1)
+        let count = try await repository.fetchAll().count
+        XCTAssertEqual(count, 1)
     }
 
     func testFetch_missingReturnsNil() async throws {
-        XCTAssertNil(try await repository.fetch(id: UUID()))
-        XCTAssertNil(try await repository.fetch(fingerprint: String(repeating: "f", count: 64)))
+        let byID = try await repository.fetch(id: UUID())
+        XCTAssertNil(byID)
+        let byFingerprint = try await repository.fetch(fingerprint: String(repeating: "f", count: 64))
+        XCTAssertNil(byFingerprint)
     }
 
     func testFetchByFingerprint() async throws {
@@ -39,8 +42,10 @@ final class CertificateRepositoryTests: XCTestCase {
         let second = FixtureBuilder.makeCertificateModel(fingerprint: String(repeating: "2", count: 64))
         try await repository.save(first)
         try await repository.save(second)
-        XCTAssertEqual(try await repository.fetch(fingerprint: String(repeating: "2", count: 64)), second)
-        XCTAssertNil(try await repository.fetch(fingerprint: String(repeating: "9", count: 64)))
+        let fetched = try await repository.fetch(fingerprint: String(repeating: "2", count: 64))
+        XCTAssertEqual(fetched, second)
+        let missing = try await repository.fetch(fingerprint: String(repeating: "9", count: 64))
+        XCTAssertNil(missing)
     }
 
     func testSave_upsertsById() async throws {
@@ -49,16 +54,20 @@ final class CertificateRepositoryTests: XCTestCase {
         try await repository.save(original)
         let updated = FixtureBuilder.makeCertificateModel(id: id, name: "Updated")
         try await repository.save(updated)
-        XCTAssertEqual(try await repository.fetchAll().count, 1)
-        XCTAssertEqual(try await repository.fetch(id: id)?.name, "Updated")
+        let count = try await repository.fetchAll().count
+        XCTAssertEqual(count, 1)
+        let name = try await repository.fetch(id: id)?.name
+        XCTAssertEqual(name, "Updated")
     }
 
     func testDelete_removesRecord() async throws {
         let model = FixtureBuilder.makeCertificateModel()
         try await repository.save(model)
         try await repository.delete(id: model.id)
-        XCTAssertNil(try await repository.fetch(id: model.id))
-        XCTAssertTrue(try await repository.fetchAll().isEmpty)
+        let fetched = try await repository.fetch(id: model.id)
+        XCTAssertNil(fetched)
+        let isEmpty = try await repository.fetchAll().isEmpty
+        XCTAssertTrue(isEmpty)
     }
 
     func testDelete_missingThrowsNotFound() async throws {

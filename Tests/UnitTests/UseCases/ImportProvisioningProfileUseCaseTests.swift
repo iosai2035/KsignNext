@@ -39,8 +39,10 @@ final class ImportProvisioningProfileUseCaseTests: XCTestCase {
         let result = try await useCase.execute(fileURL: FixtureBuilder.fixtureURL(named: "development.mobileprovision"))
         XCTAssertEqual(result.name, "Test Development")
         XCTAssertEqual(try certificatesContents().count, 1)
-        XCTAssertNotNil(try await repository.fetch(id: result.id))
-        XCTAssertNotNil(try await repository.fetch(uuid: "11111111-2222-3333-4444-555555555555"))
+        let saved = try await repository.fetch(id: result.id)
+        XCTAssertNotNil(saved)
+        let byUUID = try await repository.fetch(uuid: "11111111-2222-3333-4444-555555555555")
+        XCTAssertNotNil(byUUID)
     }
 
     func testExecute_expiredRejectsBeforeAnyCopy() async throws {
@@ -54,7 +56,8 @@ final class ImportProvisioningProfileUseCaseTests: XCTestCase {
             }
         }
         XCTAssertTrue(try certificatesContents().isEmpty)
-        XCTAssertTrue(try await repository.fetchAll().isEmpty)
+        let all = try await repository.fetchAll()
+        XCTAssertTrue(all.isEmpty)
     }
 
     func testExecute_corruptWritesNothing() async throws {
@@ -68,7 +71,8 @@ final class ImportProvisioningProfileUseCaseTests: XCTestCase {
             }
         }
         XCTAssertTrue(try certificatesContents().isEmpty)
-        XCTAssertTrue(try await repository.fetchAll().isEmpty)
+        let all = try await repository.fetchAll()
+        XCTAssertTrue(all.isEmpty)
     }
 
     func testExecute_repositoryFailureRemovesFile() async throws {
@@ -84,7 +88,8 @@ final class ImportProvisioningProfileUseCaseTests: XCTestCase {
         }
         repository.errorToThrow = nil
         XCTAssertTrue(try certificatesContents().isEmpty)
-        XCTAssertTrue(try await repository.fetchAll().isEmpty)
+        let all = try await repository.fetchAll()
+        XCTAssertTrue(all.isEmpty)
     }
 
     func testExecute_reimportSameUUIDUpserts() async throws {
@@ -94,7 +99,9 @@ final class ImportProvisioningProfileUseCaseTests: XCTestCase {
         let first = try await useCase.execute(fileURL: source)
         let second = try await useCase.execute(fileURL: source)
         XCTAssertEqual(first.id, second.id)
-        XCTAssertEqual(try await repository.fetchAll().count, 1)
-        XCTAssertNotNil(try await repository.fetch(uuid: "11111111-2222-3333-4444-555555555555"))
+        let count = try await repository.fetchAll().count
+        XCTAssertEqual(count, 1)
+        let byUUID = try await repository.fetch(uuid: "11111111-2222-3333-4444-555555555555")
+        XCTAssertNotNil(byUUID)
     }
 }

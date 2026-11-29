@@ -98,9 +98,11 @@ final class AppLoggerTests: XCTestCase {
         let logger = AppLogger(fileURL: logFileURL)
         await logger.info("to be cleared")
         try? await Task.sleep(nanoseconds: 200_000_000)
-        XCTAssertFalse(await logger.allEntries().isEmpty)
+        let beforeClear = await logger.allEntries()
+        XCTAssertFalse(beforeClear.isEmpty)
         try await logger.clear()
-        XCTAssertTrue(await logger.allEntries().isEmpty)
+        let afterClear = await logger.allEntries()
+        XCTAssertTrue(afterClear.isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: logFileURL.path))
     }
 

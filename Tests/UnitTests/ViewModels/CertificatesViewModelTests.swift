@@ -37,30 +37,21 @@ final class CertificatesViewModelTests: XCTestCase {
 
     @MainActor
     private func makeViewModel() -> CertificatesViewModel {
-        let certEngine = CertificateEngine(keychain: keychain, fileManager: fileManager)
-        let profileEngine = ProvisioningEngine(fileManager: fileManager)
-        return CertificatesViewModel(
-            importCertificateUseCase: ImportCertificateUseCase(
-                engine: certEngine, repository: certificateRepository,
-                keychain: keychain, fileSystem: fileManager, logger: logger),
-            importProfileUseCase: ImportProvisioningProfileUseCase(
-                engine: profileEngine, repository: profileRepository,
-                fileSystem: fileManager, logger: logger),
-            deleteCertificateUseCase: DeleteCertificateUseCase(
-                repository: certificateRepository, keychain: keychain,
-                fileSystem: fileManager, logger: logger),
-            deleteProfileUseCase: DeleteProvisioningProfileUseCase(
-                repository: profileRepository, fileSystem: fileManager, logger: logger),
-            certificateRepository: certificateRepository,
-            profileRepository: profileRepository,
-            logger: logger)
+        let container = DependencyContainer(
+            files: fileManager,
+            keychain: keychain,
+            taskRegistry: TaskRegistry()
+        )
+        container.certificateRepository = certificateRepository
+        container.provisioningProfileRepository = profileRepository
+        return CertificatesViewModel(container: container)
     }
 
     @MainActor
     func testImportP12_successRefreshesList() async throws {
         let viewModel = makeViewModel()
-        viewModel.p12Password = "test123"
-        await viewModel.importP12(fileURL: FixtureBuilder.fixtureURL(named: "valid.p12"))
+        let imported = await viewModel.importP12(url: FixtureBuilder.fixtureURL(named: "valid.p12"), password: "test123")
+        XCTAssertTrue(imported)
         XCTAssertNil(viewModel.errorMessage)
         XCTAssertEqual(viewModel.certificates.count, 1)
         XCTAssertEqual(viewModel.certificates.first?.kind, .development)
@@ -70,12 +61,14 @@ final class CertificatesViewModelTests: XCTestCase {
         }
     }
 
+    // The VM never stores the password (the sheet owns it), so there is no
+    // p12Password property left to assert on — this test keeps the
+    // import-with-password coverage.
     @MainActor
     func testImportP12_passwordClearedAfterConsumption() async {
         let viewModel = makeViewModel()
-        viewModel.p12Password = "test123"
-        await viewModel.importP12(fileURL: FixtureBuilder.fixtureURL(named: "valid.p12"))
-        XCTAssertEqual(viewModel.p12Password, "")
+        let imported = await viewModel.importP12(url: FixtureBuilder.fixtureURL(named: "valid.p12"), password: "test123")
+        XCTAssertTrue(imported)
         XCTAssertNil(viewModel.errorMessage)
         if let account = viewModel.certificates.first?.keychainAccount {
             keychainAccounts.append(account)
@@ -85,7 +78,8 @@ final class CertificatesViewModelTests: XCTestCase {
     @MainActor
     func testImportProfile_expiredShowsError() async {
         let viewModel = makeViewModel()
-        await viewModel.importProfile(fileURL: FixtureBuilder.fixtureURL(named: "expired.mobileprovision"))
+        let imported = await viewModel.importProfile(url: FixtureBuilder.fixtureURL(named: "expired.mobileprovision"))
+        XCTAssertFalse(imported)
         XCTAssertNotNil(viewModel.errorMessage)
         XCTAssertTrue(viewModel.profiles.isEmpty)
     }
@@ -93,17 +87,19 @@ final class CertificatesViewModelTests: XCTestCase {
     @MainActor
     func testDelete_successRemovesFileRecordAndKeychain() async throws {
         let viewModel = makeViewModel()
-        viewModel.p12Password = "test123"
-        await viewModel.importP12(fileURL: FixtureBuilder.fixtureURL(named: "valid.p12"))
+        let imported = await viewModel.importP12(url: FixtureBuilder.fixtureURL(named: "valid.p12"), password: "test123")
+        XCTAssertTrue(imported)
         guard let model = viewModel.certificates.first else {
             return XCTFail("Expected one imported certificate")
         }
         let account = model.keychainAccount ?? ""
         let fileURL = model.fileURL
-        await viewModel.deleteCertificate(id: model.id)
+        let deleted = await viewModel.deleteCertificate(id: model.id)
+        XCTAssertTrue(deleted)
         XCTAssertNil(viewModel.errorMessage)
         XCTAssertTrue(viewModel.certificates.isEmpty)
-        XCTAssertNil(try await certificateRepository.fetch(id: model.id))
+        let fetchedAfterDelete = try await certificateRepository.fetch(id: model.id)
+        XCTAssertNil(fetchedAfterDelete)
         XCTAssertNil(try keychain.readPassword(account: account))
         if let fileURL {
             XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
@@ -118,14 +114,15 @@ final class CertificatesViewModelTests: XCTestCase {
         // (the Keychain step is not injectable without a fake
         // Keychain); the observable contract is identical.
         let viewModel = makeViewModel()
-        viewModel.p12Password = "test123"
-        await viewModel.importP12(fileURL: FixtureBuilder.fixtureURL(named: "valid.p12"))
+        let imported = await viewModel.importP12(url: FixtureBuilder.fixtureURL(named: "valid.p12"), password: "test123")
+        XCTAssertTrue(imported)
         guard let model = viewModel.certificates.first else {
             return XCTFail("Expected one imported certificate")
         }
         if let account = model.keychainAccount { keychainAccounts.append(account) }
         certificateRepository.deleteError = AppError.storage(.deleteFailed(reason: "test injected failure"))
-        await viewModel.deleteCertificate(id: model.id)
+        let deleted = await viewModel.deleteCertificate(id: model.id)
+        XCTAssertFalse(deleted)
         XCTAssertNotNil(viewModel.errorMessage)
         XCTAssertTrue(viewModel.errorMessage?.contains("test injected failure") ?? false)
         XCTAssertEqual(viewModel.certificates.count, 1)

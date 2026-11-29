@@ -69,7 +69,8 @@ final class CertificateEngineTests: XCTestCase {
         XCTAssertEqual(try keychain.readPassword(account: model.keychainAccount ?? ""), "")
         let repository = FakeCertificateRepository()
         try await repository.save(model)
-        XCTAssertNotNil(try await repository.fetch(id: model.id))
+        let saved = try await repository.fetch(id: model.id)
+        XCTAssertNotNil(saved)
     }
 
     func testParseP12_missingPrivateKeyThrows() async {
@@ -123,14 +124,16 @@ final class CertificateEngineTests: XCTestCase {
         let model = FixtureBuilder.makeCertificateModel(
             notBefore: Date().addingTimeInterval(-86_400),
             expirationDate: Date().addingTimeInterval(365 * 86_400))
-        XCTAssertEqual(await engine.status(of: model), .valid)
+        let status = await engine.status(of: model)
+        XCTAssertEqual(status, .valid)
     }
 
     func testStatus_expired() async {
         let model = FixtureBuilder.makeCertificateModel(
             notBefore: Date().addingTimeInterval(-2 * 365 * 86_400),
             expirationDate: Date().addingTimeInterval(-86_400))
-        XCTAssertEqual(await engine.status(of: model), .expired)
+        let status = await engine.status(of: model)
+        XCTAssertEqual(status, .expired)
     }
 
     func testStatus_notYetValidReturnsInvalid() async {
@@ -140,7 +143,8 @@ final class CertificateEngineTests: XCTestCase {
         let model = FixtureBuilder.makeCertificateModel(
             notBefore: Date().addingTimeInterval(86_400),
             expirationDate: Date().addingTimeInterval(365 * 86_400))
-        XCTAssertEqual(await engine.status(of: model), .invalid)
+        let status = await engine.status(of: model)
+        XCTAssertEqual(status, .invalid)
     }
 
     func testStatus_neverReturnsRevoked() async {
@@ -152,7 +156,8 @@ final class CertificateEngineTests: XCTestCase {
             FixtureBuilder.makeCertificateModel(fingerprint: ""),
         ]
         for model in models {
-            XCTAssertNotEqual(await engine.status(of: model), .revoked)
+            let status = await engine.status(of: model)
+            XCTAssertNotEqual(status, .revoked)
         }
     }
 }

@@ -51,7 +51,8 @@ final class ImportCertificateUseCaseTests: XCTestCase {
         XCTAssertEqual(result.id, model.id)
         XCTAssertEqual(try certificatesContents().count, 1)
         XCTAssertEqual(try keychain.readPassword(account: result.keychainAccount ?? ""), "test123")
-        XCTAssertNotNil(try await repository.fetch(id: model.id))
+        let saved = try await repository.fetch(id: model.id)
+        XCTAssertNotNil(saved)
     }
 
     func testExecute_wrongPasswordWritesNothing() async throws {
@@ -63,7 +64,8 @@ final class ImportCertificateUseCaseTests: XCTestCase {
             XCTAssertEqual(error as? AppError, AppError.certificate(.wrongPassword))
         }
         XCTAssertTrue(try certificatesContents().isEmpty)
-        XCTAssertTrue(try await repository.fetchAll().isEmpty)
+        let all = try await repository.fetchAll()
+        XCTAssertTrue(all.isEmpty)
     }
 
     func testExecute_keychainFailureRemovesCopiedFileAndRecord() async throws {
@@ -79,7 +81,8 @@ final class ImportCertificateUseCaseTests: XCTestCase {
                 AppError.certificate(.keychainFailure(reason: "test injected failure")))
         }
         XCTAssertTrue(try certificatesContents().isEmpty)
-        XCTAssertTrue(try await repository.fetchAll().isEmpty)
+        let all = try await repository.fetchAll()
+        XCTAssertTrue(all.isEmpty)
     }
 
     func testExecute_repositoryFailureRemovesKeychainAndFile() async throws {
@@ -104,7 +107,8 @@ final class ImportCertificateUseCaseTests: XCTestCase {
         repository.errorToThrow = nil
         XCTAssertTrue(try certificatesContents().isEmpty)
         XCTAssertNil(try keychain.readPassword(account: account))
-        XCTAssertTrue(try await repository.fetchAll().isEmpty)
+        let all = try await repository.fetchAll()
+        XCTAssertTrue(all.isEmpty)
     }
 
     func testExecute_passwordlessRegisters() async throws {
@@ -118,7 +122,8 @@ final class ImportCertificateUseCaseTests: XCTestCase {
         XCTAssertTrue(result.isStoredInKeychain)
         keychainAccounts.append(result.keychainAccount ?? "")
         XCTAssertEqual(try keychain.readPassword(account: result.keychainAccount ?? ""), "")
-        XCTAssertNotNil(try await repository.fetch(id: result.id))
+        let saved = try await repository.fetch(id: result.id)
+        XCTAssertNotNil(saved)
         XCTAssertEqual(try certificatesContents().count, 1)
     }
 }

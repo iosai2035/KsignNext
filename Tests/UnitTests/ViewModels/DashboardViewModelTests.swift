@@ -8,12 +8,10 @@ import XCTest
 final class DashboardViewModelTests: XCTestCase {
 
     private var tempDir: URL!
-    private var logger: AppLogger!
 
     override func setUp() {
         super.setUp()
         tempDir = FixtureBuilder.temporaryDirectory()
-        logger = AppLogger(fileURL: tempDir.appendingPathComponent("logs.jsonl"))
     }
 
     override func tearDown() {
@@ -28,12 +26,13 @@ final class DashboardViewModelTests: XCTestCase {
         certificateRepository: CertificateRepository = FakeCertificateRepository(),
         engine: ProvisioningEngineProtocol = FakeProvisioningEngine()
     ) -> DashboardViewModel {
-        let useCase = FetchExpiringProfilesUseCase(repository: profileRepository, engine: engine)
-        return DashboardViewModel(
-            expiringProfilesUseCase: useCase,
-            logger: logger,
-            certificateRepository: certificateRepository,
-            profileRepository: profileRepository)
+        let container = DependencyContainer(
+            taskRegistry: TaskRegistry(),
+            provisioningEngine: engine
+        )
+        container.certificateRepository = certificateRepository
+        container.provisioningProfileRepository = profileRepository
+        return DashboardViewModel(container: container)
     }
 
     @MainActor
@@ -58,15 +57,19 @@ final class DashboardViewModelTests: XCTestCase {
 
     @MainActor
     func testActivity_readsFromAppLoggerSingleSource() async {
-        await logger.info("import finished")
-        await logger.warning("profile expires soon")
+        // The dashboard reads the ONE shared logger (W-4); clear it first
+        // so the test is hermetic regardless of what earlier tests logged.
+        try? await AppLogger.shared.clear()
+        await AppLogger.shared.info("import finished")
+        await AppLogger.shared.warning("profile expires soon")
         let viewModel = makeViewModel(profileRepository: FakeProvisioningProfileRepository())
         await viewModel.refresh()
         XCTAssertTrue(viewModel.recentActivity.contains { $0.message == "import finished" })
         XCTAssertTrue(viewModel.recentActivity.contains { $0.message == "profile expires soon" })
         // The activity list is exactly the logger's entries (W-4:
         // one source, no second log file read).
-        XCTAssertEqual(viewModel.recentActivity.count, await logger.allEntries().count)
+        let sharedEntries = await AppLogger.shared.allEntries()
+        XCTAssertEqual(viewModel.recentActivity.count, sharedEntries.count)
     }
 
     @MainActor
@@ -81,6 +84,7 @@ final class DashboardViewModelTests: XCTestCase {
 
     @MainActor
     func testEmptyState_reportsZeroCounts() async {
+        try? await AppLogger.shared.clear()
         let viewModel = makeViewModel(profileRepository: FakeProvisioningProfileRepository())
         await viewModel.refresh()
         XCTAssertEqual(viewModel.certificateCount, 0)
