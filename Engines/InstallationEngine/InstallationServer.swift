@@ -64,12 +64,46 @@ public final class NIOInstallationServer: InstallationServerProtocol, @unchecked
 
     public func startLAN(serving files: [InstallationServerFile], tlsCertificateDER: Data,
                          tlsPrivateKeyPKCS8DER: Data, timeout: TimeInterval) async throws -> URL {
-        let certificate = try NIOSSLCertificate(bytes: [UInt8](tlsCertificateDER), format: .der)
-        let privateKey = try NIOSSLPrivateKey(bytes: [UInt8](tlsPrivateKeyPKCS8DER), format: .der)
+        let context = try buildTLSContext(certificateDER: tlsCertificateDER, privateKeyDER: tlsPrivateKeyPKCS8DER)
+        return try await start(serving: files, timeout: timeout, tls: context, loopback: false)
+    }
+
+    /// The NIOSSL setup step of `startLAN`, extracted so the LAN
+    /// diagnostic tests can run it without binding.
+    func buildTLSContext(certificateDER: Data, privateKeyDER: Data) throws -> NIOSSLContext {
+        let certificate = try NIOSSLCertificate(bytes: [UInt8](certificateDER), format: .der)
+        let privateKey = try NIOSSLPrivateKey(bytes: [UInt8](privateKeyDER), format: .der)
         let configuration = TLSConfiguration.makeServerConfiguration(
             certificateChain: [.certificate(certificate)], privateKey: .privateKey(privateKey))
-        let context = try NIOSSLContext(configuration: configuration)
-        return try await start(serving: files, timeout: timeout, tls: context, loopback: false)
+        return try NIOSSLContext(configuration: configuration)
+    }
+
+    /// Test-only entry point: runs the NIOSSL setup step of `startLAN`
+    /// and discards the context, so the LAN diagnostic tests can call
+    /// it without naming the NIOSSLContext type (the test target does
+    /// not link NIOSSL).
+    func validateTLSSetup(certificateDER: Data, privateKeyDER: Data) throws {
+        _ = try buildTLSContext(certificateDER: certificateDER, privateKeyDER: privateKeyDER)
+    }
+
+    /// Test-only entry point: binds the LAN listener WITHOUT TLS and
+    /// WITHOUT the 0.0.0.0 fallback, so the diagnostic tests can tell
+    /// a LAN-IP bind failure apart from a TLS-setup failure. Serves
+    /// nothing; the caller must stop the server. The returned URL uses
+    /// the LAN URL form, but the listener itself is plain HTTP here —
+    /// only the bind is under test.
+    func bindLANListenerForDiagnostics(timeout: TimeInterval) async throws -> URL {
+        let group = eventLoopGroup()
+        let bootstrap = makeBootstrap(group: group, tls: nil)
+        guard let lanIP = TLSIdentityService.lanIPv4Address() else {
+            throw AppError.network(.underlying("No LAN IPv4 address for the diagnostic LAN bind."))
+        }
+        let channel = try await bindListener(bootstrap: bootstrap, host: lanIP)
+        registerListener(channel, loopback: false, group: group, timeout: timeout)
+        guard let base = lanBaseURL else {
+            throw AppError.network(.underlying("The install server started but has no address."))
+        }
+        return base
     }
 
     public func serve(file: InstallationServerFile) async throws {
@@ -125,7 +159,47 @@ public final class NIOInstallationServer: InstallationServerProtocol, @unchecked
         }
         for file in files { try await serve(file: file) }
         let group = eventLoopGroup()
-        let bootstrap = ServerBootstrap(group: group)
+        let bootstrap = makeBootstrap(group: group, tls: tls)
+        // The LAN listener tries the specific LAN IPv4 address first
+        // (precise — it only answers on the address clients use),
+        // then the 0.0.0.0 wildcard: binding the specific address can
+        // fail in the iOS Simulator while the wildcard binds (CI runs
+        // #229/#230), and the advertised URL still carries the LAN IP,
+        // so clients are unaffected. Without a LAN address there is no
+        // other device to serve — loopback is the honest fallback
+        // (lanBaseURL falls back the same way).
+        let bindHosts = loopback ? ["127.0.0.1"] : lanBindHosts()
+        var lastError: Error?
+        for bindHost in bindHosts {
+            do {
+                let channel = try await bindListener(bootstrap: bootstrap, host: bindHost)
+                registerListener(channel, loopback: loopback, group: group, timeout: timeout)
+                guard let base = loopback ? loopbackBaseURL : lanBaseURL else {
+                    throw AppError.network(.underlying("The install server started but has no address."))
+                }
+                return base
+            } catch {
+                lastError = error
+            }
+        }
+        throw AppError.network(.underlying(
+            "The install server could not bind a port (tried \(bindHosts.joined(separator: ", "))): \(lastError?.localizedDescription ?? "unknown error")"))
+    }
+
+    /// Hosts the LAN listener tries, in order: the specific LAN IPv4
+    /// address, then the 0.0.0.0 wildcard as a fallback.
+    private func lanBindHosts() -> [String] {
+        if let lanIP = TLSIdentityService.lanIPv4Address(), lanIP != "127.0.0.1" {
+            return [lanIP, "0.0.0.0"]
+        }
+        return ["127.0.0.1"]
+    }
+
+    /// The shared server bootstrap: backlog, reuse-address, and the
+    /// per-channel pipeline (TLS first when a context is given, then
+    /// the HTTP server pipeline and the route handler).
+    private func makeBootstrap(group: MultiThreadedEventLoopGroup, tls: NIOSSLContext?) -> ServerBootstrap {
+        ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 256)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { [registry] channel in
@@ -146,38 +220,33 @@ public final class NIOInstallationServer: InstallationServerProtocol, @unchecked
             }
             .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 16)
+    }
 
+    /// Binds one host on up to 20 random ports in 4000–8000; returns
+    /// the bound channel, or throws the last bind error.
+    private func bindListener(bootstrap: ServerBootstrap, host: String) async throws -> Channel {
         var lastError: Error?
-        // The LAN listener binds the LAN IPv4 address itself, not
-        // the 0.0.0.0 wildcard: the wildcard bind fails in the iOS
-        // Simulator (CI runs #228/#229 — loopback binds fine, the
-        // LAN bind never succeeds), while the specific address binds.
-        // The advertised URL already carries the LAN IP, so the
-        // reachable address is unchanged. Without a LAN address
-        // there is no other device to serve — loopback is the honest
-        // fallback (lanBaseURL falls back the same way).
-        let bindHost = loopback ? "127.0.0.1" : (TLSIdentityService.lanIPv4Address() ?? "127.0.0.1")
         for _ in 0..<20 {
             let port = Int.random(in: 4000...8000)
             do {
-                let channel = try await bootstrap.bind(host: bindHost, port: port).get()
-                lock.withLock {
-                    if loopback { loopbackChannel = channel } else { lanChannel = channel }
-                    timeoutTask?.cancel()
-                    timeoutTask = group.next().scheduleTask(in: .seconds(Int64(max(timeout, 1)))) { [weak self] in
-                        _ = Task { await self?.stop() }
-                    }
-                }
-                guard let base = loopback ? loopbackBaseURL : lanBaseURL else {
-                    throw AppError.network(.underlying("The install server started but has no address."))
-                }
-                return base
+                return try await bootstrap.bind(host: host, port: port).get()
             } catch {
                 lastError = error
             }
         }
-        throw AppError.network(.underlying(
-            "The install server could not bind a port after 20 attempts: \(lastError?.localizedDescription ?? "unknown error")"))
+        throw lastError ?? AppError.network(.underlying("The install server could not bind \(host)."))
+    }
+
+    /// Records a bound listener and (re)arms the idle-stop timeout.
+    private func registerListener(_ channel: Channel, loopback: Bool,
+                                  group: MultiThreadedEventLoopGroup, timeout: TimeInterval) {
+        lock.withLock {
+            if loopback { loopbackChannel = channel } else { lanChannel = channel }
+            timeoutTask?.cancel()
+            timeoutTask = group.next().scheduleTask(in: .seconds(Int64(max(timeout, 1)))) { [weak self] in
+                _ = Task { await self?.stop() }
+            }
+        }
     }
 }
 

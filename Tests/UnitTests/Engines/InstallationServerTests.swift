@@ -143,14 +143,49 @@ final class InstallationServerTests: XCTestCase {
         let identity = try await identityService.currentIdentity()
         let privateKeyDER = try await identityService.privateKeyPKCS8DER()
         let manifest = try writeFile(named: "manifest.plist", contents: Data("tls-manifest".utf8))
-        let base = try await server.startLAN(
-            serving: [InstallationServerFile(route: "/manifest.plist", fileURL: manifest,
-                                             contentType: "application/x-plist")],
-            tlsCertificateDER: identity.certificateDER,
-            tlsPrivateKeyPKCS8DER: privateKeyDER,
-            timeout: 60)
+        // The CI log prints no assertion detail, so surface the thrown
+        // error in the failure message itself (type + description +
+        // the attempted LAN address) for the next diagnosis round.
+        let lanIP = TLSIdentityService.lanIPv4Address() ?? "nil"
+        let base: URL
+        do {
+            base = try await server.startLAN(
+                serving: [InstallationServerFile(route: "/manifest.plist", fileURL: manifest,
+                                                 contentType: "application/x-plist")],
+                tlsCertificateDER: identity.certificateDER,
+                tlsPrivateKeyPKCS8DER: privateKeyDER,
+                timeout: 60)
+        } catch {
+            XCTFail("startLAN threw \(type(of: error)): \(error) (lanIPv4Address: \(lanIP))")
+            throw error
+        }
         XCTAssertEqual(base.scheme, "https")
         XCTAssertNotNil(base.port)
+    }
+
+    // MARK: - LAN diagnostics (fix #19)
+
+    /// Step 1 of the LAN path in isolation: the NIOSSL setup only
+    /// (certificate + key parse, server configuration, context
+    /// creation), no bind. The CI log carries no assertion detail, so
+    /// the pass/fail PATTERN names the failing step: this test failing
+    /// exonerates the bind; passing names the bind (or a later step).
+    func testLANStep_TLSSetupSucceeds() async throws {
+        let identityService = try await makeTLSIdentity()
+        let identity = try await identityService.currentIdentity()
+        let privateKeyDER = try await identityService.privateKeyPKCS8DER()
+        try server.validateTLSSetup(certificateDER: identity.certificateDER, privateKeyDER: privateKeyDER)
+    }
+
+    /// Step 2 of the LAN path in isolation: the LAN-IP bind only, no
+    /// TLS and no 0.0.0.0 fallback. Failing here proves the bind to
+    /// the specific LAN address fails in this environment; passing
+    /// here with the full startLAN test failing names the TLS
+    /// pipeline (or a later step).
+    func testLANStep_LANBindSucceeds() async throws {
+        let base = try await server.bindLANListenerForDiagnostics(timeout: 60)
+        XCTAssertNotNil(base.port)
+        XCTAssertTrue(server.isRunning)
     }
 
     func testLANServesOverTLSWithPinnedFingerprint() async throws {
