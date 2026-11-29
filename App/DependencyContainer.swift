@@ -26,6 +26,16 @@ public final class DependencyContainer {
     public var certificateEngine: CertificateEngineProtocol
     public var provisioningEngine: ProvisioningEngineProtocol
 
+    // MARK: - Phase 2 engines (real implementations only — no
+    // fallback backends exist anywhere in this app)
+
+    public var signingEngine: SigningEngineProtocol
+    public var ipaEngine: IPAEngineProtocol
+    public var verificationEngine: VerificationEngineProtocol
+    public var tlsIdentityService: TLSIdentityServiceProtocol
+    public var installationServer: InstallationServerProtocol
+    public var installationEngine: InstallationEngineProtocol
+
     public init(
         persistence: PersistenceController = .shared,
         keychain: KeychainService = .shared,
@@ -33,7 +43,13 @@ public final class DependencyContainer {
         httpClient: HTTPClient = .shared,
         taskRegistry: TaskRegistry,
         certificateEngine: CertificateEngineProtocol? = nil,
-        provisioningEngine: ProvisioningEngineProtocol? = nil
+        provisioningEngine: ProvisioningEngineProtocol? = nil,
+        signingEngine: SigningEngineProtocol? = nil,
+        ipaEngine: IPAEngineProtocol? = nil,
+        verificationEngine: VerificationEngineProtocol? = nil,
+        tlsIdentityService: TLSIdentityServiceProtocol? = nil,
+        installationServer: InstallationServerProtocol? = nil,
+        installationEngine: InstallationEngineProtocol? = nil
     ) {
         self.persistence = persistence
         self.keychain = keychain
@@ -42,6 +58,30 @@ public final class DependencyContainer {
         self.taskRegistry = taskRegistry
         self.certificateEngine = certificateEngine ?? CertificateEngine(keychain: keychain, fileManager: files)
         self.provisioningEngine = provisioningEngine ?? ProvisioningEngine(keychain: keychain, fileManager: files)
+        self.ipaEngine = ipaEngine ?? IPAEngine()
+        self.verificationEngine = verificationEngine ?? VerificationEngine()
+        self.tlsIdentityService = tlsIdentityService ?? TLSIdentityService(keychain: keychain)
+        self.installationServer = installationServer ?? NIOInstallationServer()
+        self.installationEngine = installationEngine ?? InstallationEngine(
+            server: self.installationServer, tlsIdentity: self.tlsIdentityService)
+        // The signing engine's resolvers close over the repositories
+        // and the certificate engine (password via storedPassword).
+        // Only Sendable values are captured, so the @Sendable
+        // resolver closures stay valid under strict concurrency.
+        self.signingEngine = signingEngine ?? SigningEngine(
+            adapter: ZsignAdapter(backend: ZsignBridgeBackend()),
+            certificateEngine: self.certificateEngine,
+            provisioningEngine: self.provisioningEngine,
+            certificateResolver: { [repository = self.certificateRepository] id in
+                try? await repository.fetch(id: id)
+            },
+            provisioningResolver: { [repository = self.provisioningProfileRepository] id in
+                try? await repository.fetch(id: id)
+            },
+            passwordResolver: { [repository = self.certificateRepository, engine = self.certificateEngine] id in
+                guard let model = try? await repository.fetch(id: id) else { return nil }
+                return try? engine.storedPassword(for: model)
+            })
     }
 
     // MARK: - Repositories (lazy, concrete Core Data)
@@ -51,6 +91,9 @@ public final class DependencyContainer {
 
     public lazy var provisioningProfileRepository: ProvisioningProfileRepository =
         CoreDataProvisioningProfileRepository(persistence: persistence)
+
+    public lazy var signingOperationRepository: SigningOperationRepositoryProtocol =
+        CoreDataSigningOperationRepository(persistence: persistence)
 
     // MARK: - Throwing resolvers (W-5)
 
@@ -79,6 +122,34 @@ public final class DependencyContainer {
 
     public func resolveFileSystem() throws -> FileSystemManager {
         files
+    }
+
+    public func resolveSigningEngine() throws -> SigningEngineProtocol {
+        signingEngine
+    }
+
+    public func resolveIPAEngine() throws -> IPAEngineProtocol {
+        ipaEngine
+    }
+
+    public func resolveVerificationEngine() throws -> VerificationEngineProtocol {
+        verificationEngine
+    }
+
+    public func resolveTLSIdentityService() throws -> TLSIdentityServiceProtocol {
+        tlsIdentityService
+    }
+
+    public func resolveInstallationServer() throws -> InstallationServerProtocol {
+        installationServer
+    }
+
+    public func resolveInstallationEngine() throws -> InstallationEngineProtocol {
+        installationEngine
+    }
+
+    public func resolveSigningOperationRepository() throws -> SigningOperationRepositoryProtocol {
+        signingOperationRepository
     }
 
     // MARK: - Use-case factories
@@ -123,6 +194,18 @@ public final class DependencyContainer {
         FetchExpiringProfilesUseCase(
             repository: try resolveProvisioningProfileRepository(),
             engine: try resolveProvisioningEngine()
+        )
+    }
+
+    public func makeSignApplicationUseCase() throws -> SignApplicationUseCase {
+        SignApplicationUseCase(
+            engine: try resolveSigningEngine(),
+            certificateRepository: try resolveCertificateRepository(),
+            provisioningRepository: try resolveProvisioningProfileRepository(),
+            certificateEngine: try resolveCertificateEngine(),
+            operationRepository: try resolveSigningOperationRepository(),
+            fileSystem: files,
+            logger: AppLogger.shared
         )
     }
 }

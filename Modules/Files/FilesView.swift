@@ -236,7 +236,8 @@ struct FilesView: View {
     }
 
     /// Tap rules (§C.4). Certificate files route into the
-    /// Certificates import flow; every other file gets the Share /
+    /// Certificates import flow; `.ipa` / `.tipa` open the signing
+    /// wizard with the file; every other file gets the Share /
     /// Rename / Delete action sheet.
     private func tapFile(_ entry: FileSystemManager.FileEntry) {
         switch entry.url.pathExtension.lowercased() {
@@ -253,6 +254,8 @@ struct FilesView: View {
                     coordinator.openCertificatesManager()
                 }
             }
+        case "ipa", "tipa":
+            coordinator.openSigningWizard(sourceURL: entry.url)
         default:
             fileForActions = entry
         }

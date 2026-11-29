@@ -29,6 +29,13 @@ struct SettingsView: View {
                     )
                 }
                 .accessibilityLabel(Loc.string("settings.about.title"))
+                NavigationLink(value: AppRoute.installation) {
+                    settingsRow(
+                        icon: "antenna.radiowaves.left.and.right",
+                        title: Loc.string("settings.install.title")
+                    )
+                }
+                .accessibilityLabel(Loc.string("settings.install.title"))
             }
         }
         .navigationTitle(Loc.string("tab.settings"))

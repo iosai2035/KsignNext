@@ -19,6 +19,14 @@ enum AppRoute: Hashable {
     case storage
     case diagnostics
     case about
+    case installation
+}
+
+/// A pending over-the-air install: set by a signing result, picked
+/// up by the installation control screen on appear.
+struct PendingInstall: Equatable {
+    let ipaURL: URL
+    let destination: InstallDestination
 }
 
 /// A file handed to the app via Open-In / document types
@@ -100,6 +108,14 @@ final class AppCoordinator: ObservableObject {
     /// push): it is reachable from every tab and from deep links,
     /// and a cover can never be pushed twice onto a tab's stack.
     @Published var showCertificatesManager = false
+    /// The signing wizard is a full-screen cover, opened from the
+    /// Applications tab, the Files tab, or Open-In, with the IPA to
+    /// sign (or nil to pick one inside the wizard).
+    @Published var showSigningWizard = false
+    @Published var signingWizardSourceURL: URL?
+    /// A pending over-the-air install, set by a signing result and
+    /// consumed by the installation control screen on appear.
+    @Published var pendingInstall: PendingInstall?
     @Published var showError = false
     @Published var errorMessage: String?
     @Published var showInfo = false
@@ -134,6 +150,22 @@ final class AppCoordinator: ObservableObject {
     func openCertificatesManager() {
         sideMenuOpen = false
         showCertificatesManager = true
+    }
+
+    /// Opens the signing wizard as a full-screen cover, loaded with
+    /// the IPA to sign (or nil to pick one inside the wizard).
+    func openSigningWizard(sourceURL: URL? = nil) {
+        signingWizardSourceURL = sourceURL
+        showSigningWizard = true
+    }
+
+    /// Hands a signed IPA to the installation control: dismisses the
+    /// signing wizard and pushes the installation screen, which
+    /// starts the server for this IPA at once.
+    func openInstallation(for ipaURL: URL, destination: InstallDestination) {
+        pendingInstall = PendingInstall(ipaURL: ipaURL, destination: destination)
+        showSigningWizard = false
+        path.append(AppRoute.installation)
     }
 
     // MARK: - Persistence
@@ -214,11 +246,36 @@ final class AppCoordinator: ObservableObject {
             // The import is async and needs scoped access across the
             // await, so it re-starts access inside its own Task.
             Task { await importIncomingProvision(url) }
+        case "ipa", "tipa":
+            // Copies to Inbox/ AND opens the signing wizard loaded
+            // with the file (blueprint §10.7 — previously deferred).
+            if let dest = copyToInbox(url) {
+                filesChangedToken = UUID()
+                openSigningWizard(sourceURL: dest)
+            }
         default:
-            // .ipa / .tipa / anything else: ordinary file → Inbox/
+            // Anything else: ordinary file → Inbox/
             // (stub for the Phase 3 locker import path). No
             // "unsupported" alert (blueprint §10.9).
             importIncomingFile(IncomingFile(url: url))
+        }
+    }
+
+    /// Copies a file into the workspace `Inbox/` folder and returns
+    /// its destination, or nil (with an error alert) on failure.
+    @discardableResult
+    private func copyToInbox(_ url: URL) -> URL? {
+        do {
+            let inbox = try container.files.folder(.inbox)
+            let dest = inbox.appendingPathComponent(url.lastPathComponent)
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.copyItem(at: url, to: dest)
+            return dest
+        } catch {
+            showErrorMessage(error.localizedDescription)
+            return nil
         }
     }
 

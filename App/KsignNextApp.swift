@@ -81,6 +81,9 @@ private struct RootTabView: View {
                     }
             }
         }
+        .fullScreenCover(isPresented: $coordinator.showSigningWizard) {
+            SigningWizardView(container: coordinator.container, sourceURL: coordinator.signingWizardSourceURL)
+        }
         .alert(Loc.string("alert.error.title"), isPresented: $coordinator.showError) {
             Button(Loc.string("common.ok"), role: .cancel) {
                 coordinator.errorMessage = nil
@@ -187,6 +190,8 @@ private struct RootTabView: View {
             DiagnosticsView()
         case .about:
             AboutView()
+        case .installation:
+            InstallationControlView(container: coordinator.container)
         }
     }
 }
