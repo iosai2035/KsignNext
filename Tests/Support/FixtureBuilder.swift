@@ -639,7 +639,7 @@ final class FakeInstallationServer: InstallationServerProtocol, @unchecked Senda
     }
 
     func startLAN(serving files: [InstallationServerFile], tlsCertificateDER: Data,
-                  tlsPrivateKeyPKCS8DER: Data, timeout: TimeInterval) async throws -> URL {
+                  tlsPrivateKeySEC1DER: Data, timeout: TimeInterval) async throws -> URL {
         if let startLANError { throw startLANError }
         servedFiles.append(contentsOf: files)
         running = true
@@ -669,7 +669,7 @@ final class FakeTLSIdentityService: TLSIdentityServiceProtocol, @unchecked Senda
         return identity
     }
 
-    func privateKeyPKCS8DER() async throws -> Data { privateKeyDER }
+    func privateKeySEC1DER() async throws -> Data { privateKeyDER }
 
     func rotateIdentity() async throws -> TLSIdentity {
         rotateCalls += 1

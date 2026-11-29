@@ -49,11 +49,11 @@ public final class TLSIdentityService: TLSIdentityServiceProtocol, @unchecked Se
         return try await generateIdentity()
     }
 
-    public func privateKeyPKCS8DER() async throws -> Data {
+    public func privateKeySEC1DER() async throws -> Data {
         let raw = try loadPrivateKeyRaw()
         let privateKey = try P256.Signing.PrivateKey(rawRepresentation: raw)
-        return DERBuilder.pkcs8DER(privateKeyRaw: raw,
-                                   publicKeyPoint: privateKey.publicKey.rawRepresentation)
+        return DERBuilder.sec1DER(privateKeyRaw: raw,
+                                  publicKeyPoint: privateKey.publicKey.rawRepresentation)
     }
 
     public func rotateIdentity() async throws -> TLSIdentity {

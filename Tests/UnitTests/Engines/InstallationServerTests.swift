@@ -141,7 +141,7 @@ final class InstallationServerTests: XCTestCase {
     func testStartLANBindsAndReturnsHTTPSBase() async throws {
         let identityService = try await makeTLSIdentity()
         let identity = try await identityService.currentIdentity()
-        let privateKeyDER = try await identityService.privateKeyPKCS8DER()
+        let privateKeyDER = try await identityService.privateKeySEC1DER()
         let manifest = try writeFile(named: "manifest.plist", contents: Data("tls-manifest".utf8))
         // The CI log prints no assertion detail, so surface the thrown
         // error in the failure message itself (type + description +
@@ -153,7 +153,7 @@ final class InstallationServerTests: XCTestCase {
                 serving: [InstallationServerFile(route: "/manifest.plist", fileURL: manifest,
                                                  contentType: "application/x-plist")],
                 tlsCertificateDER: identity.certificateDER,
-                tlsPrivateKeyPKCS8DER: privateKeyDER,
+                tlsPrivateKeySEC1DER: privateKeyDER,
                 timeout: 60)
         } catch {
             XCTFail("startLAN threw \(type(of: error)): \(error) (lanIPv4Address: \(lanIP))")
@@ -173,8 +173,37 @@ final class InstallationServerTests: XCTestCase {
     func testLANStep_TLSSetupSucceeds() async throws {
         let identityService = try await makeTLSIdentity()
         let identity = try await identityService.currentIdentity()
-        let privateKeyDER = try await identityService.privateKeyPKCS8DER()
+        let privateKeyDER = try await identityService.privateKeySEC1DER()
         try server.validateTLSSetup(certificateDER: identity.certificateDER, privateKeyDER: privateKeyDER)
+    }
+
+    // MARK: - LAN diagnostics (fix #20)
+
+    /// Step 0 of the LAN path: the identity material only (no
+    /// NIOSSL). Failing here proves the failure was never in
+    /// `buildTLSContext` — it is in the identity/keychain setup
+    /// that the TLS-setup step test also runs.
+    func testLANStep_IdentityMaterial() async throws {
+        let identityService = try await makeTLSIdentity()
+        let identity = try await identityService.currentIdentity()
+        let privateKeyDER = try await identityService.privateKeySEC1DER()
+        XCTAssertFalse(identity.certificateDER.isEmpty)
+        XCTAssertEqual(privateKeyDER.count, 121, "SEC1 DER for P-256 is 121 bytes")
+    }
+
+    /// Step 1a: the certificate parse only.
+    func testLANStep_CertificateParses() async throws {
+        let identityService = try await makeTLSIdentity()
+        let identity = try await identityService.currentIdentity()
+        try server.validateCertificateDER(identity.certificateDER)
+    }
+
+    /// Step 1b: the private-key parse only (SEC1 DER since fix #20).
+    func testLANStep_PrivateKeyParses() async throws {
+        let identityService = try await makeTLSIdentity()
+        _ = try await identityService.currentIdentity()
+        let privateKeyDER = try await identityService.privateKeySEC1DER()
+        try server.validatePrivateKeyDER(privateKeyDER)
     }
 
     /// Step 2 of the LAN path in isolation: the LAN-IP bind only, no
@@ -191,13 +220,13 @@ final class InstallationServerTests: XCTestCase {
     func testLANServesOverTLSWithPinnedFingerprint() async throws {
         let identityService = try await makeTLSIdentity()
         let identity = try await identityService.currentIdentity()
-        let privateKeyDER = try await identityService.privateKeyPKCS8DER()
+        let privateKeyDER = try await identityService.privateKeySEC1DER()
         let manifest = try writeFile(named: "manifest.plist", contents: Data("tls-manifest".utf8))
         let base = try await server.startLAN(
             serving: [InstallationServerFile(route: "/manifest.plist", fileURL: manifest,
                                              contentType: "application/x-plist")],
             tlsCertificateDER: identity.certificateDER,
-            tlsPrivateKeyPKCS8DER: privateKeyDER,
+            tlsPrivateKeySEC1DER: privateKeyDER,
             timeout: 60)
         XCTAssertEqual(base.scheme, "https")
         // Fetch through the advertised LAN URL: the listener binds
@@ -217,7 +246,7 @@ final class InstallationServerTests: XCTestCase {
     func testStopClosesBothListeners() async throws {
         let identityService = try await makeTLSIdentity()
         let identity = try await identityService.currentIdentity()
-        let privateKeyDER = try await identityService.privateKeyPKCS8DER()
+        let privateKeyDER = try await identityService.privateKeySEC1DER()
         let ipa = try writeFile(named: "app.ipa", contents: Data("fake-ipa-bytes".utf8))
         let loopbackBase = try await server.startLoopback(
             serving: [InstallationServerFile(route: "/app.ipa", fileURL: ipa, contentType: "application/octet-stream")],
@@ -225,7 +254,7 @@ final class InstallationServerTests: XCTestCase {
         _ = try await server.startLAN(
             serving: [InstallationServerFile(route: "/app.ipa", fileURL: ipa, contentType: "application/octet-stream")],
             tlsCertificateDER: identity.certificateDER,
-            tlsPrivateKeyPKCS8DER: privateKeyDER,
+            tlsPrivateKeySEC1DER: privateKeyDER,
             timeout: 60)
         XCTAssertTrue(server.isRunning)
         await server.stop()

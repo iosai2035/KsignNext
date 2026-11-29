@@ -30,9 +30,13 @@ public protocol TLSIdentityServiceProtocol: AnyObject, Sendable {
     /// stored key/cert is missing or expired). Never returns a shared
     /// or bundled identity.
     func currentIdentity() async throws -> TLSIdentity
-    /// PKCS#8 DER of the private key, for the TLS server context only.
-    /// Held in memory only; never written to disk, never logged.
-    func privateKeyPKCS8DER() async throws -> Data
+    /// SEC1 DER of the private key (RFC 5915 ECPrivateKey), for the
+    /// TLS server context only. Held in memory only; never written
+    /// to disk, never logged. SEC1 — not PKCS#8: NIOSSL's
+    /// `NIOSSLPrivateKey(bytes:format:.der)` is proven to load SEC1
+    /// EC keys, while the PKCS#8 form failed the TLS-setup step
+    /// in run #231 (fix #20).
+    func privateKeySEC1DER() async throws -> Data
     /// Deletes the stored key and generates a fresh identity. Old
     /// fingerprints and QR codes stop being trustworthy.
     func rotateIdentity() async throws -> TLSIdentity

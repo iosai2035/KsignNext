@@ -63,8 +63,8 @@ public final class NIOInstallationServer: InstallationServerProtocol, @unchecked
     }
 
     public func startLAN(serving files: [InstallationServerFile], tlsCertificateDER: Data,
-                         tlsPrivateKeyPKCS8DER: Data, timeout: TimeInterval) async throws -> URL {
-        let context = try buildTLSContext(certificateDER: tlsCertificateDER, privateKeyDER: tlsPrivateKeyPKCS8DER)
+                         tlsPrivateKeySEC1DER: Data, timeout: TimeInterval) async throws -> URL {
+        let context = try buildTLSContext(certificateDER: tlsCertificateDER, privateKeyDER: tlsPrivateKeySEC1DER)
         return try await start(serving: files, timeout: timeout, tls: context, loopback: false)
     }
 
@@ -84,6 +84,19 @@ public final class NIOInstallationServer: InstallationServerProtocol, @unchecked
     /// not link NIOSSL).
     func validateTLSSetup(certificateDER: Data, privateKeyDER: Data) throws {
         _ = try buildTLSContext(certificateDER: certificateDER, privateKeyDER: privateKeyDER)
+    }
+
+    /// Test-only entry points: ONE sub-step of the NIOSSL setup each
+    /// (fix #20). The CI log prints no assertion detail, so the
+    /// pass/fail PATTERN of the step tests names the failing
+    /// sub-step: certificate parse, private-key parse, or the full
+    /// context creation in `validateTLSSetup`.
+    func validateCertificateDER(_ certificateDER: Data) throws {
+        _ = try NIOSSLCertificate(bytes: [UInt8](certificateDER), format: .der)
+    }
+
+    func validatePrivateKeyDER(_ privateKeyDER: Data) throws {
+        _ = try NIOSSLPrivateKey(bytes: [UInt8](privateKeyDER), format: .der)
     }
 
     /// Test-only entry point: binds the LAN listener WITHOUT TLS and

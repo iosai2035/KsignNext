@@ -57,7 +57,7 @@ public protocol InstallationServerProtocol: AnyObject, Sendable {
     var lanBaseURL: URL? { get }
     func startLoopback(serving files: [InstallationServerFile], timeout: TimeInterval) async throws -> URL
     func startLAN(serving files: [InstallationServerFile], tlsCertificateDER: Data,
-                  tlsPrivateKeyPKCS8DER: Data, timeout: TimeInterval) async throws -> URL
+                  tlsPrivateKeySEC1DER: Data, timeout: TimeInterval) async throws -> URL
     func serve(file: InstallationServerFile) async throws
     func stop() async
 }

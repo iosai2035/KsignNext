@@ -128,9 +128,9 @@ public final class InstallationEngine: InstallationEngineProtocol, @unchecked Se
                     "No Wi-Fi address: installing on another device needs this device on Wi-Fi."))
             }
             let identity = try await tlsIdentity.currentIdentity()
-            let privateKeyDER = try await tlsIdentity.privateKeyPKCS8DER()
+            let privateKeyDER = try await tlsIdentity.privateKeySEC1DER()
             let base = try await server.startLAN(serving: [ipaFile], tlsCertificateDER: identity.certificateDER,
-                                                 tlsPrivateKeyPKCS8DER: privateKeyDER, timeout: timeout)
+                                                 tlsPrivateKeySEC1DER: privateKeyDER, timeout: timeout)
             await logger.info("LAN install server started at \(base.absoluteString) (TLS fingerprint \(identity.fingerprintSHA256.prefix(12))…).")
             let manifestURL = base.appendingPathComponent("manifest.plist")
             let packageURL = base.appendingPathComponent("app.ipa")

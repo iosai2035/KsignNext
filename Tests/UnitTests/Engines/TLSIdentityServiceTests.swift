@@ -100,13 +100,17 @@ final class TLSIdentityServiceTests: XCTestCase {
                           "without the stored private key the identity must regenerate")
     }
 
-    func testPrivateKeyPKCS8DERIsStableAndStructured() async throws {
+    func testPrivateKeySEC1DERIsStableAndStructured() async throws {
         let service = makeService()
         _ = try await service.currentIdentity()
-        let first = try await service.privateKeyPKCS8DER()
-        let second = try await service.privateKeyPKCS8DER()
+        let first = try await service.privateKeySEC1DER()
+        let second = try await service.privateKeySEC1DER()
         XCTAssertEqual(first, second, "the stored key must be stable across reads")
-        XCTAssertEqual(first.first, 0x30, "PKCS#8 DER starts with a SEQUENCE tag")
-        XCTAssertGreaterThan(first.count, 100, "PKCS#8 DER must carry the full key structure")
+        // SEC1 ECPrivateKey for P-256 is fixed-size (121 bytes):
+        // SEQUENCE { INTEGER 1, OCTET STRING 32B, [0] P-256,
+        // [1] BIT STRING 65B }.
+        XCTAssertEqual(first.count, 121, "SEC1 DER for P-256 is 121 bytes")
+        XCTAssertEqual(Array(first.prefix(5)), [0x30, 0x77, 0x02, 0x01, 0x01],
+                       "SEC1 DER starts SEQUENCE, INTEGER 1")
     }
 }

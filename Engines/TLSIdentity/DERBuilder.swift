@@ -62,22 +62,22 @@ public enum DERBuilder {
                          subjectPublicKeyInfo, extensions])
     }
 
-    /// PKCS#8 DER for an EC private key: SEQUENCE { INTEGER 0,
-    /// SEQUENCE { id-ecPublicKey, P-256 }, OCTET STRING { SEC1
-    /// ECPrivateKey { INTEGER 1, OCTET STRING key, [0] P-256,
-    /// [1] BIT STRING publicKey } } }. This is what
-    /// `NIOSSLPrivateKey(bytes:format:.der)` accepts.
-    public static func pkcs8DER(privateKeyRaw: Data, publicKeyPoint: Data) -> Data {
-        let ecPrivateKey = sequence([
+    /// SEC1 DER for an EC private key (RFC 5915 ECPrivateKey):
+    /// SEQUENCE { INTEGER 1, OCTET STRING key, [0] P-256,
+    /// [1] BIT STRING publicKey }. This is the format
+    /// `NIOSSLPrivateKey(bytes:format:.der)` is proven to accept
+    /// for EC keys: swift-nio-ssl's own EC test key is SEC1, and
+    /// the SEC1 bytes produced here are structurally identical
+    /// to it (121 bytes for P-256). The PKCS#8 wrapper form was
+    /// removed in fix #20: no NIOSSL test loads a PKCS#8 EC key,
+    /// and run #231 showed the PKCS#8 form failing at the
+    /// TLS-setup step while the bind step passed.
+    public static func sec1DER(privateKeyRaw: Data, publicKeyPoint: Data) -> Data {
+        sequence([
             integer(1),
             octetString(privateKeyRaw),
             contextSpecific(0, oid([1, 2, 840, 10045, 3, 1, 7])),
             contextSpecific(1, bitString(Data([0x00]) + publicKeyPoint)),
-        ])
-        return sequence([
-            integer(0),
-            sequence([oid([1, 2, 840, 10045, 2, 1]), oid([1, 2, 840, 10045, 3, 1, 7])]),
-            octetString(ecPrivateKey),
         ])
     }
 
