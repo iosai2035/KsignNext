@@ -68,11 +68,12 @@ public final class DependencyContainer {
         // and the certificate engine (password via storedPassword).
         // Only Sendable values are captured, so the @Sendable
         // resolver closures stay valid under strict concurrency.
-        // The repositories are built as locals first: the lazy vars
-        // cannot be read in init (run #221: definite-initialization
-        // error — a lazy access uses self before signingEngine is
-        // assigned), so the closures capture the locals and the lazy
-        // vars are seeded with the same instances.
+        // The repositories are built as locals first and assigned to
+        // plain stored properties (not lazy: assigning to a lazy var
+        // in init is itself a use of self before all stored
+        // properties are initialized — run #223), so the closures
+        // capture the locals and the container shares the same
+        // instances with the rest of the app.
         let certificateRepository = CoreDataCertificateRepository(persistence: persistence)
         let provisioningProfileRepository = CoreDataProvisioningProfileRepository(persistence: persistence)
         self.certificateRepository = certificateRepository
@@ -93,13 +94,13 @@ public final class DependencyContainer {
             })
     }
 
-    // MARK: - Repositories (lazy, concrete Core Data)
+    // MARK: - Repositories (plain stored properties, assigned in
+    // init from the same locals the signing resolvers capture, so
+    // the whole app shares one instance of each)
 
-    public lazy var certificateRepository: CertificateRepository =
-        CoreDataCertificateRepository(persistence: persistence)
+    public var certificateRepository: CertificateRepository
 
-    public lazy var provisioningProfileRepository: ProvisioningProfileRepository =
-        CoreDataProvisioningProfileRepository(persistence: persistence)
+    public var provisioningProfileRepository: ProvisioningProfileRepository
 
     public lazy var signingOperationRepository: SigningOperationRepositoryProtocol =
         CoreDataSigningOperationRepository(persistence: persistence)
