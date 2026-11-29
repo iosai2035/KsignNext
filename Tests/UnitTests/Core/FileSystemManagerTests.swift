@@ -44,8 +44,13 @@ final class FileSystemManagerTests: XCTestCase {
     }
 
     func testValidatedURL_rejectsEscapingSymlink() throws {
-        let outside = tempDir.appendingPathComponent("outside.txt")
+        // The target must live OUTSIDE the workspace root: a target
+        // inside the root is legitimately reachable, and validatedURL
+        // correctly allows it.
+        let outside = tempDir.deletingLastPathComponent()
+            .appendingPathComponent("outside-\(UUID().uuidString).txt")
         try Data("outside".utf8).write(to: outside)
+        defer { try? FileManager.default.removeItem(at: outside) }
         let link = try manager.folder(.certificates).appendingPathComponent("link.txt")
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
         XCTAssertThrowsError(try manager.validatedURL(link)) { error in

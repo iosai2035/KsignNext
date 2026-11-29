@@ -357,13 +357,25 @@ final class FakeCertificateEngine: CertificateEngineProtocol, @unchecked Sendabl
 
     func importP12(at url: URL, password: String) async throws -> CertificateModel {
         importP12Calls.append((url, password))
+        var destination: URL?
         if let folder = copyDestinationFolder {
-            let destination = folder.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent)-\(importModel.id.uuidString).p12")
-            try FileManager.default.copyItem(at: url, to: destination)
-            copiedFileURL = destination
+            let target = folder.appendingPathComponent("\(url.deletingPathExtension().lastPathComponent)-\(importModel.id.uuidString).p12")
+            try FileManager.default.copyItem(at: url, to: target)
+            destination = target
+            copiedFileURL = target
         }
-        if let importError { throw importError }
+        if let importError {
+            // Mirror the real engine: a Keychain failure after the copy
+            // removes the copied file, so the use case's rollback sees
+            // a clean state (no orphan file).
+            if let destination { try? FileManager.default.removeItem(at: destination) }
+            throw importError
+        }
         var model = importModel
+        // Mirror the real engine: the returned model records where the
+        // file was copied, so the use case's repository-failure
+        // rollback can delete it.
+        model.fileURL = destination
         model.keychainAccount = Self.passwordAccount(for: model.id)
         model.isStoredInKeychain = true
         savedKeychainAccounts.append(model.keychainAccount ?? "")
