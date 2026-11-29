@@ -236,11 +236,20 @@ final class SigningEngineTests: XCTestCase {
 
     func testProfileBundleMismatchRejected() async throws {
         let backend = FakeZsignBackend()
-        let cert = FixtureBuilder.makeCertificateModel()
+        // The profile lists certificates as base64-encoded DER, and
+        // validatePair compares the SHA-256 of the decoded DER with
+        // the certificate fingerprint — so the fixture certificate's
+        // fingerprint must be the SHA-256 of the DER blob the profile
+        // lists. A raw hex fingerprint is not a listed certificate:
+        // it base64-decodes to other bytes whose hash never matches,
+        // and validatePair would reject it before the bundle-ID
+        // check ever runs.
+        let certDER = Data([0x30, 0x03, 0x02, 0x01, 0x05])
+        let cert = FixtureBuilder.makeCertificateModel(fingerprint: FixtureBuilder.sha256Hex(certDER))
         // The certificate must be listed in the profile or the real
         // validatePair rejects it first; the mismatch is then caught
         // by the bundle-ID coverage check.
-        let profile = FixtureBuilder.makeProvisioningModel(certificates: [cert.fingerprint])
+        let profile = FixtureBuilder.makeProvisioningModel(certificates: [certDER.base64EncodedString()])
         let engine = makeEngine(backend: backend,
                                 certificateResolver: { _ in cert },
                                 provisioningResolver: { _ in profile },

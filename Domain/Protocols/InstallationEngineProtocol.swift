@@ -49,8 +49,8 @@ public struct InstallationSession: Sendable, Equatable {
 /// The local install server: TWO listeners (blueprint §6 — a single
 /// port can never be both HTTP and HTTPS, because TLS negotiates
 /// before any HTTP is visible). Loopback HTTP on 127.0.0.1 for this
-/// device; LAN HTTPS on 0.0.0.0 with the per-device TLS identity for
-/// another device. Each listener binds a DIFFERENT random port.
+/// device; LAN HTTPS on the LAN IPv4 address with the per-device
+/// TLS identity for another device. Each listener binds a DIFFERENT random port.
 public protocol InstallationServerProtocol: AnyObject, Sendable {
     var isRunning: Bool { get }
     var loopbackBaseURL: URL? { get }

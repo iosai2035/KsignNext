@@ -165,13 +165,14 @@ final class InstallationServerTests: XCTestCase {
             tlsPrivateKeyPKCS8DER: privateKeyDER,
             timeout: 60)
         XCTAssertEqual(base.scheme, "https")
-        // Connect over loopback with the pinned fingerprint. The
-        // listener binds 0.0.0.0, so 127.0.0.1 reaches it.
-        guard let port = base.port else { return XCTFail("no port in LAN base URL") }
-        let loopbackURL = URL(string: "https://127.0.0.1:\(port)/manifest.plist")!
+        // Fetch through the advertised LAN URL: the listener binds
+        // the LAN IPv4 address (not 0.0.0.0), so loopback does not
+        // reach it — clients use the LAN URL, as in production.
+        // The certificate SAN carries the LAN IP, so the pinned
+        // fingerprint check passes for this host.
         let delegate = FingerprintPinningDelegate(expectedFingerprint: identity.fingerprintSHA256)
         let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
-        let (data, response) = try await fetch(url: loopbackURL, session: session)
+        let (data, response) = try await fetch(url: base.appendingPathComponent("manifest.plist"), session: session)
         XCTAssertEqual(response.statusCode, 200)
         XCTAssertEqual(data, Data("tls-manifest".utf8))
     }

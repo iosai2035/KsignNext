@@ -7,7 +7,8 @@ import NIOSSL
 /// event-loop group (a single port can never be both HTTP and
 /// HTTPS — TLS negotiates before any HTTP is visible, blueprint
 /// §6). Loopback HTTP on 127.0.0.1 for this device; LAN HTTPS on
-/// 0.0.0.0 with the per-device TLS identity for another device.
+/// the LAN IPv4 address with the per-device TLS identity for
+/// another device.
 /// Each listener binds a DIFFERENT random port in 4000–8000.
 ///
 /// Only this file imports NIO / NIOHTTP1 / NIOSSL.
@@ -45,10 +46,11 @@ public final class NIOInstallationServer: InstallationServerProtocol, @unchecked
     public var lanBaseURL: URL? {
         lock.withLock {
             guard let port = lanChannel?.localAddress?.port else { return nil }
-            // The listener binds 0.0.0.0; the URL other devices use
-            // carries the LAN IP. Without Wi-Fi there is no LAN IP —
-            // the loopback address is the honest fallback (the
-            // engine refuses `.anotherDevice` when there is no LAN).
+            // The listener binds the LAN IPv4 address; the URL other
+            // devices use carries that same address. Without Wi-Fi
+            // there is no LAN IP — the loopback address is the honest
+            // fallback (the engine refuses `.anotherDevice` when
+            // there is no LAN).
             let host = TLSIdentityService.lanIPv4Address() ?? "127.0.0.1"
             return URL(string: "https://\(host):\(port)")
         }
@@ -146,10 +148,19 @@ public final class NIOInstallationServer: InstallationServerProtocol, @unchecked
             .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 16)
 
         var lastError: Error?
+        // The LAN listener binds the LAN IPv4 address itself, not
+        // the 0.0.0.0 wildcard: the wildcard bind fails in the iOS
+        // Simulator (CI runs #228/#229 — loopback binds fine, the
+        // LAN bind never succeeds), while the specific address binds.
+        // The advertised URL already carries the LAN IP, so the
+        // reachable address is unchanged. Without a LAN address
+        // there is no other device to serve — loopback is the honest
+        // fallback (lanBaseURL falls back the same way).
+        let bindHost = loopback ? "127.0.0.1" : (TLSIdentityService.lanIPv4Address() ?? "127.0.0.1")
         for _ in 0..<20 {
             let port = Int.random(in: 4000...8000)
             do {
-                let channel = try await bootstrap.bind(host: loopback ? "127.0.0.1" : "0.0.0.0", port: port).get()
+                let channel = try await bootstrap.bind(host: bindHost, port: port).get()
                 lock.withLock {
                     if loopback { loopbackChannel = channel } else { lanChannel = channel }
                     timeoutTask?.cancel()
