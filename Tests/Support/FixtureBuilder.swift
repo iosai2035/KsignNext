@@ -248,151 +248,6 @@ enum FixtureBuilder {
 
     /// `count` zero bytes, for the engine size-limit tests.
     static func oversizedData(bytes: Int) -> Data { Data(count: bytes) }
-}
-
-private final class FixtureBundleMarker: NSObject {}
-
-// MARK: - Keychain test service
-
-enum KeychainTestService {
-    /// Never the production namespace: tests use this service name.
-    static func make() -> KeychainService {
-        KeychainService(service: "com.ksignnext.app.tests")
-    }
-}
-
-// MARK: - In-memory Core Data stack
-
-final class InMemoryCoreDataStack {
-    let container: NSPersistentContainer
-    var viewContext: NSManagedObjectContext { container.viewContext }
-
-    init() {
-        let model = Self.makeModel()
-        container = NSPersistentContainer(name: "KsignNextTests", managedObjectModel: model)
-        let description = NSPersistentStoreDescription()
-        description.type = NSInMemoryStoreType
-        container.persistentStoreDescriptions = [description]
-        container.loadPersistentStores { _, error in
-            if let error { fatalError("In-memory store failed to load: \(error)") }
-        }
-    }
-
-    private static func attribute(_ name: String, type: NSAttributeType, optional: Bool = true, transformer: String? = nil) -> NSAttributeDescription {
-        let attribute = NSAttributeDescription()
-        attribute.name = name
-        attribute.attributeType = type
-        attribute.isOptional = optional
-        attribute.valueTransformerName = transformer
-        return attribute
-    }
-
-    /// Programmatic model v3 (same entity + attribute names as
-    /// `Data/Persistence/KsignNext.xcdatamodeld` v3, §B.6), so the
-    /// repository tests do not depend on the model file landing first.
-    /// The v2 entities use the mapper names "Certificate" /
-    /// "ProvisioningProfile" (run #125 fix: the old
-    /// "CertificateEntity" / "ProvisioningProfileEntity" names made
-    /// the test runner crash on the first repository test).
-    static func makeModel() -> NSManagedObjectModel {
-        let certificate = NSEntityDescription()
-        certificate.name = "Certificate"
-        certificate.managedObjectClassName = "NSManagedObject"
-        certificate.properties = [
-            attribute("id", type: .UUIDAttributeType, optional: false),
-            attribute("name", type: .stringAttributeType, optional: false),
-            attribute("commonName", type: .stringAttributeType),
-            attribute("issuer", type: .stringAttributeType),
-            attribute("serialNumber", type: .stringAttributeType),
-            attribute("fingerprint", type: .stringAttributeType, optional: false),
-            attribute("teamIdentifier", type: .stringAttributeType),
-            attribute("kind", type: .stringAttributeType, optional: false),
-            attribute("status", type: .stringAttributeType, optional: false),
-            attribute("notBefore", type: .dateAttributeType),
-            attribute("expirationDate", type: .dateAttributeType),
-            attribute("fileURL", type: .stringAttributeType),
-            attribute("keychainAccount", type: .stringAttributeType),
-            attribute("isStoredInKeychain", type: .booleanAttributeType, optional: false),
-            attribute("importedAt", type: .dateAttributeType, optional: false),
-        ]
-        let profile = NSEntityDescription()
-        profile.name = "ProvisioningProfile"
-        profile.managedObjectClassName = "NSManagedObject"
-        profile.properties = [
-            attribute("id", type: .UUIDAttributeType, optional: false),
-            attribute("name", type: .stringAttributeType, optional: false),
-            attribute("uuid", type: .stringAttributeType, optional: false),
-            attribute("appIdentifier", type: .stringAttributeType, optional: false),
-            attribute("teamIdentifier", type: .stringAttributeType, optional: false),
-            attribute("teamName", type: .stringAttributeType),
-            attribute("kind", type: .stringAttributeType, optional: false),
-            attribute("expirationDate", type: .dateAttributeType),
-            attribute("creationDate", type: .dateAttributeType),
-            attribute("bundleIdentifierPrefixes", type: .transformableAttributeType, transformer: "NSSecureUnarchiveFromData"),
-            attribute("platform", type: .stringAttributeType),
-            attribute("dataHash", type: .stringAttributeType, optional: false),
-            attribute("entitlements", type: .transformableAttributeType, transformer: "NSSecureUnarchiveFromData"),
-            attribute("provisionedDevices", type: .transformableAttributeType, transformer: "NSSecureUnarchiveFromData"),
-            attribute("certificates", type: .transformableAttributeType, transformer: "NSSecureUnarchiveFromData"),
-            attribute("fileURL", type: .stringAttributeType),
-            attribute("importedAt", type: .dateAttributeType, optional: false),
-        ]
-        let operation = NSEntityDescription()
-        operation.name = "SigningOperation"
-        operation.managedObjectClassName = "NSManagedObject"
-        operation.properties = [
-            attribute("id", type: .UUIDAttributeType, optional: false),
-            attribute("status", type: .stringAttributeType, optional: false),
-            attribute("startDate", type: .dateAttributeType, optional: false),
-            attribute("endDate", type: .dateAttributeType),
-            attribute("errorMessage", type: .stringAttributeType),
-            attribute("outputPath", type: .stringAttributeType),
-            attribute("outputSHA256", type: .stringAttributeType),
-            attribute("outputSizeBytes", type: .integer64AttributeType),
-            attribute("bundleIdentifier", type: .stringAttributeType),
-            attribute("certificateID", type: .UUIDAttributeType),
-            attribute("provisioningProfileID", type: .UUIDAttributeType),
-        ]
-        let certOperations = NSRelationshipDescription()
-        certOperations.name = "signingOperations"
-        certOperations.destinationEntity = operation
-        certOperations.minCount = 0
-        certOperations.maxCount = 0 // to-many
-        certOperations.deleteRule = .nullifyDeleteRule
-        certOperations.isOptional = true
-        let certInverse = NSRelationshipDescription()
-        certInverse.name = "certificate"
-        certInverse.destinationEntity = certificate
-        certInverse.minCount = 0
-        certInverse.maxCount = 1
-        certInverse.deleteRule = .nullifyDeleteRule
-        certInverse.isOptional = true
-        certOperations.inverseRelationship = certInverse
-        certInverse.inverseRelationship = certOperations
-        certificate.properties.append(certOperations)
-        operation.properties.append(certInverse)
-        let profileOperations = NSRelationshipDescription()
-        profileOperations.name = "signingOperations"
-        profileOperations.destinationEntity = operation
-        profileOperations.minCount = 0
-        profileOperations.maxCount = 0 // to-many
-        profileOperations.deleteRule = .nullifyDeleteRule
-        profileOperations.isOptional = true
-        let profileInverse = NSRelationshipDescription()
-        profileInverse.name = "profile"
-        profileInverse.destinationEntity = profile
-        profileInverse.minCount = 0
-        profileInverse.maxCount = 1
-        profileInverse.deleteRule = .nullifyDeleteRule
-        profileInverse.isOptional = true
-        profileOperations.inverseRelationship = profileInverse
-        profileInverse.inverseRelationship = profileOperations
-        profile.properties.append(profileOperations)
-        operation.properties.append(profileInverse)
-        let model = NSManagedObjectModel()
-        model.entities = [certificate, profile, operation]
-        return model
-    }
 
     // MARK: - Minimal Mach-O builder (thin arm64 + fat)
 
@@ -546,6 +401,152 @@ final class InMemoryCoreDataStack {
         out.append(bodies)
         return out
     }
+}
+
+private final class FixtureBundleMarker: NSObject {}
+
+// MARK: - Keychain test service
+
+enum KeychainTestService {
+    /// Never the production namespace: tests use this service name.
+    static func make() -> KeychainService {
+        KeychainService(service: "com.ksignnext.app.tests")
+    }
+}
+
+// MARK: - In-memory Core Data stack
+
+final class InMemoryCoreDataStack {
+    let container: NSPersistentContainer
+    var viewContext: NSManagedObjectContext { container.viewContext }
+
+    init() {
+        let model = Self.makeModel()
+        container = NSPersistentContainer(name: "KsignNextTests", managedObjectModel: model)
+        let description = NSPersistentStoreDescription()
+        description.type = NSInMemoryStoreType
+        container.persistentStoreDescriptions = [description]
+        container.loadPersistentStores { _, error in
+            if let error { fatalError("In-memory store failed to load: \(error)") }
+        }
+    }
+
+    private static func attribute(_ name: String, type: NSAttributeType, optional: Bool = true, transformer: String? = nil) -> NSAttributeDescription {
+        let attribute = NSAttributeDescription()
+        attribute.name = name
+        attribute.attributeType = type
+        attribute.isOptional = optional
+        attribute.valueTransformerName = transformer
+        return attribute
+    }
+
+    /// Programmatic model v3 (same entity + attribute names as
+    /// `Data/Persistence/KsignNext.xcdatamodeld` v3, §B.6), so the
+    /// repository tests do not depend on the model file landing first.
+    /// The v2 entities use the mapper names "Certificate" /
+    /// "ProvisioningProfile" (run #125 fix: the old
+    /// "CertificateEntity" / "ProvisioningProfileEntity" names made
+    /// the test runner crash on the first repository test).
+    static func makeModel() -> NSManagedObjectModel {
+        let certificate = NSEntityDescription()
+        certificate.name = "Certificate"
+        certificate.managedObjectClassName = "NSManagedObject"
+        certificate.properties = [
+            attribute("id", type: .UUIDAttributeType, optional: false),
+            attribute("name", type: .stringAttributeType, optional: false),
+            attribute("commonName", type: .stringAttributeType),
+            attribute("issuer", type: .stringAttributeType),
+            attribute("serialNumber", type: .stringAttributeType),
+            attribute("fingerprint", type: .stringAttributeType, optional: false),
+            attribute("teamIdentifier", type: .stringAttributeType),
+            attribute("kind", type: .stringAttributeType, optional: false),
+            attribute("status", type: .stringAttributeType, optional: false),
+            attribute("notBefore", type: .dateAttributeType),
+            attribute("expirationDate", type: .dateAttributeType),
+            attribute("fileURL", type: .stringAttributeType),
+            attribute("keychainAccount", type: .stringAttributeType),
+            attribute("isStoredInKeychain", type: .booleanAttributeType, optional: false),
+            attribute("importedAt", type: .dateAttributeType, optional: false),
+        ]
+        let profile = NSEntityDescription()
+        profile.name = "ProvisioningProfile"
+        profile.managedObjectClassName = "NSManagedObject"
+        profile.properties = [
+            attribute("id", type: .UUIDAttributeType, optional: false),
+            attribute("name", type: .stringAttributeType, optional: false),
+            attribute("uuid", type: .stringAttributeType, optional: false),
+            attribute("appIdentifier", type: .stringAttributeType, optional: false),
+            attribute("teamIdentifier", type: .stringAttributeType, optional: false),
+            attribute("teamName", type: .stringAttributeType),
+            attribute("kind", type: .stringAttributeType, optional: false),
+            attribute("expirationDate", type: .dateAttributeType),
+            attribute("creationDate", type: .dateAttributeType),
+            attribute("bundleIdentifierPrefixes", type: .transformableAttributeType, transformer: "NSSecureUnarchiveFromData"),
+            attribute("platform", type: .stringAttributeType),
+            attribute("dataHash", type: .stringAttributeType, optional: false),
+            attribute("entitlements", type: .transformableAttributeType, transformer: "NSSecureUnarchiveFromData"),
+            attribute("provisionedDevices", type: .transformableAttributeType, transformer: "NSSecureUnarchiveFromData"),
+            attribute("certificates", type: .transformableAttributeType, transformer: "NSSecureUnarchiveFromData"),
+            attribute("fileURL", type: .stringAttributeType),
+            attribute("importedAt", type: .dateAttributeType, optional: false),
+        ]
+        let operation = NSEntityDescription()
+        operation.name = "SigningOperation"
+        operation.managedObjectClassName = "NSManagedObject"
+        operation.properties = [
+            attribute("id", type: .UUIDAttributeType, optional: false),
+            attribute("status", type: .stringAttributeType, optional: false),
+            attribute("startDate", type: .dateAttributeType, optional: false),
+            attribute("endDate", type: .dateAttributeType),
+            attribute("errorMessage", type: .stringAttributeType),
+            attribute("outputPath", type: .stringAttributeType),
+            attribute("outputSHA256", type: .stringAttributeType),
+            attribute("outputSizeBytes", type: .integer64AttributeType),
+            attribute("bundleIdentifier", type: .stringAttributeType),
+            attribute("certificateID", type: .UUIDAttributeType),
+            attribute("provisioningProfileID", type: .UUIDAttributeType),
+        ]
+        let certOperations = NSRelationshipDescription()
+        certOperations.name = "signingOperations"
+        certOperations.destinationEntity = operation
+        certOperations.minCount = 0
+        certOperations.maxCount = 0 // to-many
+        certOperations.deleteRule = .nullifyDeleteRule
+        certOperations.isOptional = true
+        let certInverse = NSRelationshipDescription()
+        certInverse.name = "certificate"
+        certInverse.destinationEntity = certificate
+        certInverse.minCount = 0
+        certInverse.maxCount = 1
+        certInverse.deleteRule = .nullifyDeleteRule
+        certInverse.isOptional = true
+        certOperations.inverseRelationship = certInverse
+        certInverse.inverseRelationship = certOperations
+        certificate.properties.append(certOperations)
+        operation.properties.append(certInverse)
+        let profileOperations = NSRelationshipDescription()
+        profileOperations.name = "signingOperations"
+        profileOperations.destinationEntity = operation
+        profileOperations.minCount = 0
+        profileOperations.maxCount = 0 // to-many
+        profileOperations.deleteRule = .nullifyDeleteRule
+        profileOperations.isOptional = true
+        let profileInverse = NSRelationshipDescription()
+        profileInverse.name = "profile"
+        profileInverse.destinationEntity = profile
+        profileInverse.minCount = 0
+        profileInverse.maxCount = 1
+        profileInverse.deleteRule = .nullifyDeleteRule
+        profileInverse.isOptional = true
+        profileOperations.inverseRelationship = profileInverse
+        profileInverse.inverseRelationship = profileOperations
+        profile.properties.append(profileOperations)
+        operation.properties.append(profileInverse)
+        let model = NSManagedObjectModel()
+        model.entities = [certificate, profile, operation]
+        return model
+    }
+
 }
 
 // MARK: - Fake Phase 2 engines (deterministic, protocol-based)
