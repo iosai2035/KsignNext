@@ -1,253 +1,265 @@
-//  InstallationServer.swift
-//  KsignNext
-//
-//  Minimal Phase 1 install server.
-//
-//  A real loopback (127.0.0.1) HTTP listener built on NIO + NIOHTTP1, serving
-//  the files the install engine registers (the signed IPA at /app.ipa and the
-//  OTA manifest at /manifest.plist). This follows the rebuild blueprint (§6)
-//  two-listener design — loopback HTTP for this device, LAN HTTPS for another
-//  device — but the LAN HTTPS listener is NOT in this build. It needs the
-//  NIOSSL dependency and the per-device TLS identity, both of which land in
-//  Phase 2. Until then `startLAN` throws an honest typed error instead of
-//  pretending to serve. No bundled or shared TLS key is ever used.
-//
-//  Phase 1 scope: `startLoopback`, `serve`, `stop`, `isRunning`,
-//  `loopbackBaseURL`. `lanBaseURL` is always nil in this build.
-
 import Foundation
 import NIO
 import NIOHTTP1
+import NIOSSL
 
-/// Loopback-only install server for Phase 1. Conforms to the full
-/// `InstallationServerProtocol`; the LAN half throws until Phase 2.
+/// The local install server: TWO listeners on ONE shared
+/// event-loop group (a single port can never be both HTTP and
+/// HTTPS — TLS negotiates before any HTTP is visible, blueprint
+/// §6). Loopback HTTP on 127.0.0.1 for this device; LAN HTTPS on
+/// 0.0.0.0 with the per-device TLS identity for another device.
+/// Each listener binds a DIFFERENT random port in 4000–8000.
+///
+/// Only this file imports NIO / NIOHTTP1 / NIOSSL.
+///
+/// Serving rules: only registered routes are served (anything else
+/// is 404), GET only (anything else is 405), files are streamed
+/// with `FileRegion` (kernel sendfile — no whole-file buffering).
+/// There is no shared per-request state map: request state lives
+/// in the per-channel handler instance, so closing a channel drops
+/// it — the R-L3 leak (a `pendingHeads` map never cleaned on
+/// channel close) cannot recur.
 public final class NIOInstallationServer: InstallationServerProtocol, @unchecked Sendable {
-
-    private let group: EventLoopGroup
     private let lock = NSLock()
+    private var group: MultiThreadedEventLoopGroup?
     private var loopbackChannel: Channel?
+    private var lanChannel: Channel?
     private var timeoutTask: Scheduled<Void>?
     private let registry = FileRegistry()
 
-    public init(eventLoopGroup: EventLoopGroup? = nil) {
-        self.group = eventLoopGroup ?? MultiThreadedEventLoopGroup(numberOfThreads: 1)
-    }
+    public init() {}
+
+    // MARK: - State
 
     public var isRunning: Bool {
-        lock.lock()
-        let running = loopbackChannel != nil
-        lock.unlock()
-        return running
+        lock.withLock { loopbackChannel != nil || lanChannel != nil }
     }
 
     public var loopbackBaseURL: URL? {
-        lock.lock()
-        let channel = loopbackChannel
-        lock.unlock()
-        guard let channel else { return nil }
-        return Self.baseURL(for: channel)
+        lock.withLock {
+            guard let port = loopbackChannel?.localAddress?.port else { return nil }
+            return URL(string: "http://127.0.0.1:\(port)")
+        }
     }
 
-    public var lanBaseURL: URL? { nil }
+    public var lanBaseURL: URL? {
+        lock.withLock {
+            guard let port = lanChannel?.localAddress?.port else { return nil }
+            // The listener binds 0.0.0.0; the URL other devices use
+            // carries the LAN IP. Without Wi-Fi there is no LAN IP —
+            // the loopback address is the honest fallback (the
+            // engine refuses `.anotherDevice` when there is no LAN).
+            let host = TLSIdentityService.lanIPv4Address() ?? "127.0.0.1"
+            return URL(string: "https://\(host):\(port)")
+        }
+    }
 
-    public func startLoopback(serving files: [InstallationServerFile],
-                              timeout: TimeInterval) async throws -> URL {
-        let base = try await startLoopbackListener(timeout: timeout)
-        for file in files { registry.register(file) }
-        return base
+    // MARK: - Starting / stopping
+
+    public func startLoopback(serving files: [InstallationServerFile], timeout: TimeInterval) async throws -> URL {
+        try await start(serving: files, timeout: timeout, tls: nil, loopback: true)
     }
 
     public func startLAN(serving files: [InstallationServerFile], tlsCertificateDER: Data,
                          tlsPrivateKeyPKCS8DER: Data, timeout: TimeInterval) async throws -> URL {
-        throw AppError.network(.tlsFailure(reason: "LAN HTTPS install is not available in this build. "
-            + "It arrives in Phase 2 with the NIOSSL dependency and the per-device TLS identity."))
+        let certificate = try NIOSSLCertificate(bytes: [UInt8](tlsCertificateDER), format: .der)
+        let privateKey = try NIOSSLPrivateKey(bytes: [UInt8](tlsPrivateKeyPKCS8DER), format: .der)
+        let configuration = TLSConfiguration.makeServerConfiguration(
+            certificateChain: [.certificate(certificate)], privateKey: .privateKey(privateKey))
+        let context = try NIOSSLContext(configuration: configuration)
+        return try await start(serving: files, timeout: timeout, tls: context, loopback: false)
     }
 
     public func serve(file: InstallationServerFile) async throws {
-        guard isRunning else { throw AppError.network(.offline) }
-        registry.register(file)
+        guard FileManager.default.fileExists(atPath: file.fileURL.path) else {
+            throw AppError.ipa(.fileNotFound(path: file.fileURL.path))
+        }
+        registry.set(file)
     }
 
     public func stop() async {
-        lock.lock()
-        let channel = loopbackChannel
-        loopbackChannel = nil
-        let task = timeoutTask
-        timeoutTask = nil
-        lock.unlock()
+        let (loopback, lan, task): (Channel?, Channel?, Scheduled<Void>?) = lock.withLock {
+            let pair = (loopbackChannel, lanChannel, timeoutTask)
+            loopbackChannel = nil
+            lanChannel = nil
+            timeoutTask = nil
+            return pair
+        }
         task?.cancel()
-        if let channel { try? await channel.close().get() }
-        registry.clear()
+        if let loopback { try? await loopback.close().get() }
+        if let lan { try? await lan.close().get() }
     }
 
-    // MARK: - Private
+    /// Shuts down the shared event-loop group. Tests call this in
+    /// tearDown; the app-lifetime server never calls it (the process
+    /// exit cleans the group up).
+    public func shutdownGroup() async {
+        let groupToStop: MultiThreadedEventLoopGroup? = lock.withLock {
+            let group = group
+            self.group = nil
+            return group
+        }
+        if let groupToStop { try? await groupToStop.shutdownGracefully() }
+    }
 
-    private var bootstrap: ServerBootstrap {
-        ServerBootstrap(group: group)
+    // MARK: - Internals
+
+    private func eventLoopGroup() -> MultiThreadedEventLoopGroup {
+        lock.withLock {
+            if let group { return group }
+            let created = MultiThreadedEventLoopGroup(numberOfThreads: 2)
+            group = created
+            return created
+        }
+    }
+
+    private func start(serving files: [InstallationServerFile], timeout: TimeInterval,
+                       tls: NIOSSLContext?, loopback: Bool) async throws -> URL {
+        if loopback, self.loopbackBaseURL != nil {
+            throw AppError.network(.underlying("The loopback install server is already running."))
+        }
+        if !loopback, self.lanBaseURL != nil {
+            throw AppError.network(.underlying("The LAN install server is already running."))
+        }
+        for file in files { try await serve(file: file) }
+        let group = eventLoopGroup()
+        let bootstrap = ServerBootstrap(group: group)
+            .serverChannelOption(ChannelOptions.backlog, value: 256)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .childChannelInitializer { [registry] channel in
-                channel.pipeline.configureHTTPServerPipeline().flatMap {
-                    channel.pipeline.addHandler(InstallHTTPHandler(registry: registry))
+                // One handler instance per channel: a handler may
+                // only belong to a single pipeline, and its
+                // per-request state must die with its channel.
+                let handler = InstallHTTPHandler(registry: registry)
+                if let tls {
+                    return channel.pipeline.addHandler(NIOSSLServerHandler(context: tls)).flatMap {
+                        channel.pipeline.configureHTTPServerPipeline(withErrorHandling: true)
+                    }.flatMap {
+                        channel.pipeline.addHandler(handler)
+                    }
+                }
+                return channel.pipeline.configureHTTPServerPipeline(withErrorHandling: true).flatMap {
+                    channel.pipeline.addHandler(handler)
                 }
             }
-    }
+            .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
+            .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 16)
 
-    private static func baseURL(for channel: Channel) -> URL? {
-        guard let address = channel.localAddress, let port = address.port else { return nil }
-        return URL(string: "http://127.0.0.1:\(port)")
-    }
-
-    /// Binds the loopback listener (or returns the existing base URL when it
-    /// is already running). Tries random ports in 4000...8000, up to 20 times.
-    private func startLoopbackListener(timeout: TimeInterval) async throws -> URL {
-        lock.lock()
-        let existing = loopbackChannel
-        lock.unlock()
-        if let existing, let base = Self.baseURL(for: existing) {
-            scheduleTimeout(timeout)
-            return base
-        }
         var lastError: Error?
         for _ in 0..<20 {
             let port = Int.random(in: 4000...8000)
             do {
-                let channel = try await bootstrap.bind(host: "127.0.0.1", port: port).get()
-                guard let base = Self.baseURL(for: channel) else {
-                    try? await channel.close().get()
-                    throw AppError.network(.invalidResponse)
+                let channel = try await bootstrap.bind(host: loopback ? "127.0.0.1" : "0.0.0.0", port: port).get()
+                lock.withLock {
+                    if loopback { loopbackChannel = channel } else { lanChannel = channel }
+                    timeoutTask?.cancel()
+                    timeoutTask = group.next().scheduleTask(in: .seconds(Int64(max(timeout, 1)))) { [weak self] in
+                        _ = Task { await self?.stop() }
+                    }
                 }
-                lock.lock()
-                loopbackChannel = channel
-                lock.unlock()
-                scheduleTimeout(timeout)
+                guard let base = loopback ? loopbackBaseURL : lanBaseURL else {
+                    throw AppError.network(.underlying("The install server started but has no address."))
+                }
                 return base
             } catch {
                 lastError = error
             }
         }
-        throw lastError ?? AppError.network(.underlying(
-            "Could not bind the loopback install server."))
-    }
-
-    private func scheduleTimeout(_ timeout: TimeInterval) {
-        lock.lock()
-        timeoutTask?.cancel()
-        timeoutTask = nil
-        lock.unlock()
-        guard timeout > 0 else { return }
-        let task = group.next().scheduleTask(in: .seconds(Int64(timeout))) { [weak self] in
-            _ = Task { await self?.stop() }
-        }
-        lock.lock()
-        timeoutTask = task
-        lock.unlock()
+        throw AppError.network(.underlying(
+            "The install server could not bind a port after 20 attempts: \(lastError?.localizedDescription ?? "unknown error")"))
     }
 }
 
-// MARK: - File registry
+// MARK: - Route registry (lock-guarded; shared by both listeners)
 
-/// Route → file map for the install server. Thread-safe: all state sits
-/// behind one lock, so the registry is safe to share with NIO handlers.
 private final class FileRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var files: [String: InstallationServerFile] = [:]
 
-    func register(_ file: InstallationServerFile) {
-        lock.lock()
-        files[file.route] = file
-        lock.unlock()
+    func set(_ file: InstallationServerFile) {
+        lock.withLock { files[file.route] = file }
     }
 
-    func file(for path: String) -> InstallationServerFile? {
-        var normalized = path
-        if let queryIndex = normalized.firstIndex(of: "?") {
-            normalized = String(normalized[..<queryIndex])
-        }
-        if !normalized.hasPrefix("/") { normalized = "/" + normalized }
-        lock.lock()
-        let file = files[normalized]
-        lock.unlock()
-        return file
-    }
-
-    func clear() {
-        lock.lock()
-        files.removeAll()
-        lock.unlock()
+    func file(for route: String) -> InstallationServerFile? {
+        lock.withLock { files[route] }
     }
 }
 
-// MARK: - HTTP handler
+// MARK: - Per-channel HTTP handler
 
-/// One HTTP handler per channel. Serves only the files the registry holds;
-/// anything else is a 404. GET only.
-private final class InstallHTTPHandler: ChannelInboundHandler, @unchecked Sendable {
+/// One instance per channel: all request state lives here, so a
+/// closed channel drops its state with it (the R-L3 fix).
+private final class InstallHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
     private let registry: FileRegistry
-    private var requestHead: HTTPRequestHead?
 
     init(registry: FileRegistry) {
         self.registry = registry
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        switch self.unwrapInboundIn(data) {
+        switch unwrapInboundIn(data) {
         case .head(let head):
-            requestHead = head
+            handleHead(head, context: context)
         case .body:
-            break
+            break // request bodies are ignored (GET only)
         case .end:
-            guard let head = requestHead else { return }
-            requestHead = nil
-            handleRequest(head, context: context)
+            break
         }
-    }
-
-    func channelReadComplete(context: ChannelHandlerContext) {
-        context.flush()
     }
 
     func errorCaught(context: ChannelHandlerContext, error: Error) {
         context.close(promise: nil)
     }
 
-    private func handleRequest(_ head: HTTPRequestHead, context: ChannelHandlerContext) {
-        guard head.method == .GET, let file = registry.file(for: head.uri) else {
-            sendError(status: .notFound, message: "Not found", version: head.version, context: context)
+    private func handleHead(_ head: HTTPRequestHead, context: ChannelHandlerContext) {
+        guard head.method == .GET else {
+            var headers = HTTPHeaders()
+            headers.add(name: "Allow", value: "GET")
+            sendHeadOnly(HTTPResponseHead(version: head.version, status: .methodNotAllowed, headers: headers),
+                         context: context)
             return
         }
-        do {
-            let data = try Data(contentsOf: file.fileURL)
-            var headers = HTTPHeaders()
-            headers.add(name: "Content-Type", value: file.contentType)
-            headers.add(name: "Content-Length", value: "\(data.count)")
-            headers.add(name: "Connection", value: "close")
-            let responseHead = HTTPResponseHead(version: head.version, status: .ok, headers: headers)
-            context.write(self.wrapOutboundOut(.head(responseHead)), promise: nil)
-            var buffer = context.channel.allocator.buffer(capacity: data.count)
-            buffer.writeBytes(data)
-            context.write(self.wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
-            context.writeAndFlush(self.wrapOutboundOut(.end(nil)), promise: nil)
-        } catch {
-            sendError(status: .internalServerError, message: "Could not read file",
-                      version: head.version, context: context)
+        let route = head.uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? head.uri
+        guard let file = registry.file(for: route) else {
+            sendHeadOnly(HTTPResponseHead(version: head.version, status: .notFound), context: context)
+            return
         }
+        serveFile(file, head: head, context: context)
     }
 
-    private func sendError(status: HTTPResponseStatus, message: String, version: HTTPVersion,
-                           context: ChannelHandlerContext) {
-        let body = Data(message.utf8)
+    private func serveFile(_ file: InstallationServerFile, head: HTTPRequestHead, context: ChannelHandlerContext) {
+        let path = file.fileURL.path
+        let fileDescriptor = open(path, O_RDONLY)
+        guard fileDescriptor >= 0 else {
+            sendHeadOnly(HTTPResponseHead(version: head.version, status: .notFound), context: context)
+            return
+        }
+        let handle = NIOFileHandle(descriptor: fileDescriptor)
+        let size: Int
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath: path)
+            size = Int((attributes[.size] as? NSNumber)?.int64Value ?? 0)
+        } catch {
+            try? handle.close()
+            sendHeadOnly(HTTPResponseHead(version: head.version, status: .internalServerError), context: context)
+            return
+        }
         var headers = HTTPHeaders()
-        headers.add(name: "Content-Type", value: "text/plain; charset=utf-8")
-        headers.add(name: "Content-Length", value: "\(body.count)")
-        headers.add(name: "Connection", value: "close")
-        let responseHead = HTTPResponseHead(version: version, status: status, headers: headers)
-        context.write(self.wrapOutboundOut(.head(responseHead)), promise: nil)
-        var buffer = context.channel.allocator.buffer(capacity: body.count)
-        buffer.writeBytes(body)
-        context.write(self.wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
-        context.writeAndFlush(self.wrapOutboundOut(.end(nil)), promise: nil)
+        headers.add(name: "Content-Type", value: file.contentType)
+        headers.add(name: "Content-Length", value: "\(size)")
+        context.write(wrapOutboundOut(.head(HTTPResponseHead(version: head.version, status: .ok, headers: headers))), promise: nil)
+        let region = FileRegion(fileHandle: handle, readerIndex: 0, endIndex: size)
+        context.writeAndFlush(wrapOutboundOut(.body(.fileRegion(region)))).whenComplete { _ in
+            try? handle.close()
+        }
+        context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
+    }
+
+    private func sendHeadOnly(_ head: HTTPResponseHead, context: ChannelHandlerContext) {
+        context.writeAndFlush(wrapOutboundOut(.head(head)), promise: nil)
+        context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
     }
 }
