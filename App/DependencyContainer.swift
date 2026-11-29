@@ -68,17 +68,26 @@ public final class DependencyContainer {
         // and the certificate engine (password via storedPassword).
         // Only Sendable values are captured, so the @Sendable
         // resolver closures stay valid under strict concurrency.
+        // The repositories are built as locals first: the lazy vars
+        // cannot be read in init (run #221: definite-initialization
+        // error — a lazy access uses self before signingEngine is
+        // assigned), so the closures capture the locals and the lazy
+        // vars are seeded with the same instances.
+        let certificateRepository = CoreDataCertificateRepository(persistence: persistence)
+        let provisioningProfileRepository = CoreDataProvisioningProfileRepository(persistence: persistence)
+        self.certificateRepository = certificateRepository
+        self.provisioningProfileRepository = provisioningProfileRepository
         self.signingEngine = signingEngine ?? SigningEngine(
             adapter: ZsignAdapter(backend: ZsignBridgeBackend()),
             certificateEngine: self.certificateEngine,
             provisioningEngine: self.provisioningEngine,
-            certificateResolver: { [repository = self.certificateRepository] id in
+            certificateResolver: { [repository = certificateRepository] id in
                 try? await repository.fetch(id: id)
             },
-            provisioningResolver: { [repository = self.provisioningProfileRepository] id in
+            provisioningResolver: { [repository = provisioningProfileRepository] id in
                 try? await repository.fetch(id: id)
             },
-            passwordResolver: { [repository = self.certificateRepository, engine = self.certificateEngine] id in
+            passwordResolver: { [repository = certificateRepository, engine = self.certificateEngine] id in
                 guard let model = try? await repository.fetch(id: id) else { return nil }
                 return try? engine.storedPassword(for: model)
             })
