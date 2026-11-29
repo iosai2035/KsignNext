@@ -31,19 +31,25 @@ final class ZsignAdapterTests: XCTestCase {
         var changeResult = 0
 
         func sign(appPath: String, provisionPath: String?, p12Path: String?, p12Password: String?,
-                  entitlementsPath: String?, bundleID: String?, bundleName: String?,
-                  bundleVersion: String?, adhoc: Bool) -> Int32 {
-            signCalls.append((appPath, provisionPath, p12Path, bundleID, bundleName, bundleVersion, adhoc))
-            return signResult
+                  entitlementsPath: String?, bundleIdentifier: String?, bundleName: String?,
+                  bundleVersion: String?, adhoc: Bool) async throws {
+            signCalls.append((appPath, provisionPath, p12Path, bundleIdentifier, bundleName, bundleVersion, adhoc))
+            guard signResult == 0 else {
+                throw AppError.signing(.signingFailed(
+                    reason: "Stage signing: file “\(URL(fileURLWithPath: appPath).lastPathComponent)”: backend returned code \(signResult)."))
+            }
         }
 
-        func removeDylibs(executablePath: String, dylibNames: [String]) -> Int32 { 0 }
+        func removeDylibs(appExecutable: String, dylibNames: [String]) async throws {}
 
-        func injectDylib(executablePath: String, dylibPath: String) -> Int32 { 0 }
+        func injectDylib(appExecutable: String, dylibPath: String) async throws {}
 
-        func changeDylibPath(executablePath: String, oldPath: String, newPath: String) -> Int32 {
-            changeCalls.append((executablePath, oldPath, newPath))
-            return changeResult
+        func changeDylibPath(appExecutable: String, oldPath: String, newPath: String) async throws {
+            changeCalls.append((appExecutable, oldPath, newPath))
+            guard changeResult == 0 else {
+                throw AppError.signing(.signingFailed(
+                    reason: "Stage change-dylib-path: file “\(URL(fileURLWithPath: appExecutable).lastPathComponent)”: backend returned code \(changeResult)."))
+            }
         }
     }
 
@@ -54,7 +60,7 @@ final class ZsignAdapterTests: XCTestCase {
         let adapter = ZsignAdapter(backend: backend)
         try await adapter.sign(appPath: "/tmp/App.app", provisionPath: "/tmp/profile.mobileprovision",
                                p12Path: "/tmp/cert.p12", p12Password: "secret",
-                               entitlementsPath: "/tmp/ent.plist", bundleID: "com.example.app",
+                               entitlementsPath: "/tmp/ent.plist", bundleIdentifier: "com.example.app",
                                bundleName: "App", bundleVersion: "2", adhoc: false)
         XCTAssertEqual(backend.signCalls.count, 1)
         let call = backend.signCalls[0]
@@ -71,7 +77,7 @@ final class ZsignAdapterTests: XCTestCase {
         let backend = FakeZsignBackend()
         let adapter = ZsignAdapter(backend: backend)
         try await adapter.sign(appPath: "/tmp/App.app", provisionPath: nil, p12Path: nil,
-                               p12Password: nil, entitlementsPath: nil, bundleID: nil,
+                               p12Password: nil, entitlementsPath: nil, bundleIdentifier: nil,
                                bundleName: nil, bundleVersion: nil, adhoc: true)
         XCTAssertTrue(backend.signCalls[0].adhoc)
         XCTAssertNil(backend.signCalls[0].provisionPath)
@@ -84,7 +90,7 @@ final class ZsignAdapterTests: XCTestCase {
         let adapter = ZsignAdapter(backend: backend)
         do {
             try await adapter.sign(appPath: "/tmp/App.app", provisionPath: nil, p12Path: nil,
-                                   p12Password: nil, entitlementsPath: nil, bundleID: nil,
+                                   p12Password: nil, entitlementsPath: nil, bundleIdentifier: nil,
                                    bundleName: nil, bundleVersion: nil, adhoc: true)
             XCTFail("expected throw")
         } catch let error as AppError {
@@ -104,7 +110,7 @@ final class ZsignAdapterTests: XCTestCase {
         let adapter = ZsignAdapter(backend: ZsignBridgeBackend())
         do {
             try await adapter.sign(appPath: "/nonexistent/NoSuch.app", provisionPath: nil, p12Path: nil,
-                                   p12Password: nil, entitlementsPath: nil, bundleID: nil,
+                                   p12Password: nil, entitlementsPath: nil, bundleIdentifier: nil,
                                    bundleName: nil, bundleVersion: nil, adhoc: true)
             XCTFail("expected throw")
         } catch let error as AppError {
@@ -130,8 +136,8 @@ final class ZsignAdapterTests: XCTestCase {
         let injected = "/tmp/TestInject.dylib"
         let renamed = "@rpath/TestInject.dylib"
         try awaitValue {
-            try await adapter.injectDylib(executablePath: copyURL.path, dylibPath: injected)
-            try await adapter.changeDylibPath(executablePath: copyURL.path, oldPath: injected, newPath: renamed)
+            try await adapter.injectDylib(appExecutable: copyURL.path, dylibPath: injected)
+            try await adapter.changeDylibPath(appExecutable: copyURL.path, oldPath: injected, newPath: renamed)
         }
         let bytes = try Data(contentsOf: copyURL)
         XCTAssertFalse(bytes.range(of: Data(injected.utf8)) != nil, "old dylib name still present")
@@ -146,13 +152,13 @@ final class ZsignAdapterTests: XCTestCase {
         try fileManager.copyItem(atPath: hostPath, toPath: copyURL.path)
         let adapter = ZsignAdapter(backend: ZsignBridgeBackend())
         try awaitValue {
-            try await adapter.injectDylib(executablePath: copyURL.path, dylibPath: "/tmp/Short.dylib")
+            try await adapter.injectDylib(appExecutable: copyURL.path, dylibPath: "/tmp/Short.dylib")
         }
         let before = try Data(contentsOf: copyURL)
         let longName = String(repeating: "x", count: 512)
         do {
             try awaitValue {
-                try await adapter.changeDylibPath(executablePath: copyURL.path,
+                try await adapter.changeDylibPath(appExecutable: copyURL.path,
                                                   oldPath: "/tmp/Short.dylib", newPath: longName)
             }
             XCTFail("expected throw for an over-long replacement name")

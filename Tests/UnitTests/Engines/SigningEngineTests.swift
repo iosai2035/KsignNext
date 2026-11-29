@@ -33,16 +33,21 @@ final class SigningEngineTests: XCTestCase {
         var failPathsContaining: [String] = []
 
         func sign(appPath: String, provisionPath: String?, p12Path: String?, p12Password: String?,
-                  entitlementsPath: String?, bundleID: String?, bundleName: String?,
-                  bundleVersion: String?, adhoc: Bool) -> Int32 {
+                  entitlementsPath: String?, bundleIdentifier: String?, bundleName: String?,
+                  bundleVersion: String?, adhoc: Bool) async throws {
             signCalls.append(appPath)
-            if failPathsContaining.contains(where: { appPath.contains($0) }) { return 7 }
-            return signResult
+            let code: Int32
+            if failPathsContaining.contains(where: { appPath.contains($0) }) { code = 7 }
+            else { code = signResult }
+            guard code == 0 else {
+                throw AppError.signing(.signingFailed(
+                    reason: "Stage signing: file “\(URL(fileURLWithPath: appPath).lastPathComponent)”: backend returned code \(code)."))
+            }
         }
 
-        func removeDylibs(executablePath: String, dylibNames: [String]) -> Int32 { 0 }
-        func injectDylib(executablePath: String, dylibPath: String) -> Int32 { 0 }
-        func changeDylibPath(executablePath: String, oldPath: String, newPath: String) -> Int32 { 0 }
+        func removeDylibs(appExecutable: String, dylibNames: [String]) async throws {}
+        func injectDylib(appExecutable: String, dylibPath: String) async throws {}
+        func changeDylibPath(appExecutable: String, oldPath: String, newPath: String) async throws {}
     }
 
     // MARK: - Helpers
