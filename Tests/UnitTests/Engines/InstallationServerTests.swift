@@ -133,6 +133,26 @@ final class InstallationServerTests: XCTestCase {
 
     // MARK: - LAN TLS
 
+    /// Step 1 of the LAN-TLS path, isolated: starting the LAN
+    /// listener must return an https base URL. (Fix #17: the
+    /// combined fetch test kept failing with no assertion detail in
+    /// the CI log, so the start step is its own test — a failure
+    /// here names `startLAN`, a pass here names the TLS fetch.)
+    func testStartLANBindsAndReturnsHTTPSBase() async throws {
+        let identityService = try await makeTLSIdentity()
+        let identity = try await identityService.currentIdentity()
+        let privateKeyDER = try await identityService.privateKeyPKCS8DER()
+        let manifest = try writeFile(named: "manifest.plist", contents: Data("tls-manifest".utf8))
+        let base = try await server.startLAN(
+            serving: [InstallationServerFile(route: "/manifest.plist", fileURL: manifest,
+                                             contentType: "application/x-plist")],
+            tlsCertificateDER: identity.certificateDER,
+            tlsPrivateKeyPKCS8DER: privateKeyDER,
+            timeout: 60)
+        XCTAssertEqual(base.scheme, "https")
+        XCTAssertNotNil(base.port)
+    }
+
     func testLANServesOverTLSWithPinnedFingerprint() async throws {
         let identityService = try await makeTLSIdentity()
         let identity = try await identityService.currentIdentity()

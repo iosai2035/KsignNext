@@ -41,9 +41,16 @@ public enum MachOEngine {
 
     // MARK: - Public API
 
-    /// Architectures in a thin or fat Mach-O.
+    /// Architectures in a thin or fat Mach-O. The load-command
+    /// table of every slice is validated too (bounds + a sane
+    /// command count): a header that lies about `ncmds` /
+    /// `sizeofcmds` throws `.invalidMachO` instead of returning
+    /// architectures for a binary that cannot be parsed.
     public static func architectures(of data: Data) throws -> [MachOArchitecture] {
         let slices = try slices(of: data)
+        for slice in slices {
+            _ = try scanLoadCommands(in: slice) { _, _, _ in false }
+        }
         return slices.map { $0.architecture }
     }
 

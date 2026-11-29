@@ -106,13 +106,29 @@ public final class FileSystemManager: @unchecked Sendable {
         }
     }
 
+    /// Size of the file at `url` in bytes. This is metadata only —
+    /// it reads no file contents — so it deliberately does NOT
+    /// enforce workspace confinement (unlike `readData` /
+    /// `writeAtomically` / `delete` / `move`, which do): engines
+    /// must be able to stat user-picked IPAs (document-picker URLs)
+    /// and test fixtures that live outside the workspace, and the
+    /// signing wizard inspects picker URLs directly. A missing file
+    /// throws `.fileNotFound`; an unreadable one `.unreadable`.
     public func fileSize(at url: URL) throws -> Int64 {
-        let safeURL = try validatedURL(url)
-        let attributes = try fileManager.attributesOfItem(atPath: safeURL.path)
-        guard let size = attributes[.size] as? NSNumber else {
-            throw AppError.ipa(.unreadable(path: safeURL.path))
+        guard fileManager.fileExists(atPath: url.path) else {
+            throw AppError.ipa(.fileNotFound(path: url.path))
         }
-        return size.int64Value
+        do {
+            let attributes = try fileManager.attributesOfItem(atPath: url.path)
+            guard let size = attributes[.size] as? NSNumber else {
+                throw AppError.ipa(.unreadable(path: url.path))
+            }
+            return size.int64Value
+        } catch let error as AppError {
+            throw error
+        } catch {
+            throw AppError.ipa(.unreadable(path: url.path))
+        }
     }
 
     public func delete(at url: URL) throws {
