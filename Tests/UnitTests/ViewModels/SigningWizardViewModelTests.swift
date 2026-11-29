@@ -79,7 +79,8 @@ final class SigningWizardViewModelTests: XCTestCase {
         await viewModel.inspect(sourceURL: FixtureBuilder.fixtureURL(named: "minimal-valid.ipa"))
         XCTAssertTrue(viewModel.canSign)
         viewModel.sign()
-        XCTAssertTrue(await waitUntil { viewModel.step == .result })
+        let reachedResult = await waitUntil { viewModel.step == .result }
+        XCTAssertTrue(reachedResult)
         XCTAssertNotNil(viewModel.result)
         XCTAssertNil(viewModel.errorMessage)
         XCTAssertFalse(viewModel.isSigning)
@@ -93,7 +94,8 @@ final class SigningWizardViewModelTests: XCTestCase {
         viewModel.adhoc = true
         await viewModel.inspect(sourceURL: FixtureBuilder.fixtureURL(named: "minimal-valid.ipa"))
         viewModel.sign()
-        XCTAssertTrue(await waitUntil { viewModel.step == .result })
+        let reachedResult = await waitUntil { viewModel.step == .result }
+        XCTAssertTrue(reachedResult)
         XCTAssertNil(viewModel.result)
         XCTAssertNotNil(viewModel.errorMessage)
         XCTAssertTrue(viewModel.errorMessage!.contains("boom"), "error: \(viewModel.errorMessage!)")

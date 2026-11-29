@@ -27,11 +27,13 @@ final class SigningOperationRepositoryTests: XCTestCase {
         try await repository.save(model)
         let fetched = try await repository.fetch(id: model.id)
         XCTAssertEqual(fetched, model)
-        XCTAssertEqual(try await repository.fetchAll().count, 1)
+        let all = try await repository.fetchAll()
+        XCTAssertEqual(all.count, 1)
     }
 
     func testFetchMissingReturnsNil() async throws {
-        XCTAssertNil(try await repository.fetch(id: UUID()))
+        let fetched = try await repository.fetch(id: UUID())
+        XCTAssertNil(fetched)
     }
 
     func testFetchAllSortedByStartDateDescending() async throws {
@@ -47,8 +49,10 @@ final class SigningOperationRepositoryTests: XCTestCase {
         let model = FixtureBuilder.makeSigningOperationModel()
         try await repository.save(model)
         try await repository.delete(id: model.id)
-        XCTAssertNil(try await repository.fetch(id: model.id))
-        XCTAssertTrue(try await repository.fetchAll().isEmpty)
+        let fetched = try await repository.fetch(id: model.id)
+        XCTAssertNil(fetched)
+        let all = try await repository.fetchAll()
+        XCTAssertTrue(all.isEmpty)
     }
 
     func testDeleteMissingThrowsNotFound() async throws {

@@ -170,7 +170,8 @@ final class SignApplicationUseCaseTests: XCTestCase {
                 return XCTFail("expected .signing(.invalidCertificate), got \(error)")
             }
         }
-        XCTAssertEqual(try await onlyRecord().status, .failed)
+        let record = try await onlyRecord()
+        XCTAssertEqual(record.status, .failed)
     }
 
     func testMissingProfileThrowsMissingProvisioningProfile() async throws {
@@ -189,7 +190,8 @@ final class SignApplicationUseCaseTests: XCTestCase {
                 return XCTFail("expected .signing(.missingProvisioningProfile), got \(error)")
             }
         }
-        XCTAssertEqual(try await onlyRecord().status, .failed)
+        let record = try await onlyRecord()
+        XCTAssertEqual(record.status, .failed)
     }
 
     func testPasswordLookupConsultedForNonAdhoc() async throws {
@@ -205,7 +207,8 @@ final class SignApplicationUseCaseTests: XCTestCase {
                                                 provisioningProfileID: profile.id)) { _ in }
         XCTAssertEqual(certEngine.storedPasswordCalls, [cert.id],
                        "the use case must resolve the P12 password before signing")
-        XCTAssertEqual(try await onlyRecord().status, .succeeded)
+        let record = try await onlyRecord()
+        XCTAssertEqual(record.status, .succeeded)
     }
 
     func testVerificationFailureDeletesOutputAndRecordsFailed() async throws {
