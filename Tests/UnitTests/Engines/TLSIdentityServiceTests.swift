@@ -113,4 +113,23 @@ final class TLSIdentityServiceTests: XCTestCase {
         XCTAssertEqual(Array(first.prefix(5)), [0x30, 0x77, 0x02, 0x01, 0x01],
                        "SEC1 DER starts SEQUENCE, INTEGER 1")
     }
+
+    /// Regression test for run #232: `DERBuilder.sec1DER` with FIXED
+    /// inputs (no keychain, no CryptoKit) must produce exactly the
+    /// 121-byte SEC1 form. This pins the BUILDER so a future failure
+    /// of the identity tests points at the inputs, not the builder —
+    /// in #232 the builder was correct and the input point was the
+    /// 64-byte `rawRepresentation` (X || Y, no 0x04) instead of the
+    /// 65-byte X9.63 point. The scalar/point below are obviously
+    /// fake structural vectors, never a real key.
+    func testSEC1DERBuilderWithFixedVector() {
+        let scalar = Data((1...32).map { UInt8($0) })
+        let point = Data([0x04]) + Data(repeating: 0x11, count: 32) + Data(repeating: 0x22, count: 32)
+        let der = DERBuilder.sec1DER(privateKeyRaw: scalar, publicKeyPoint: point)
+        XCTAssertEqual(der.count, 121, "SEC1 DER for P-256 is 121 bytes")
+        XCTAssertEqual(Array(der.prefix(5)), [0x30, 0x77, 0x02, 0x01, 0x01],
+                       "SEC1 DER starts SEQUENCE, INTEGER 1")
+        XCTAssertNotNil(der.range(of: scalar), "SEC1 DER must embed the scalar")
+        XCTAssertNotNil(der.range(of: point), "SEC1 DER must embed the full 65-byte point")
+    }
 }

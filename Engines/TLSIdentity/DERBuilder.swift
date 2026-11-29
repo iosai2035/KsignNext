@@ -64,7 +64,12 @@ public enum DERBuilder {
 
     /// SEC1 DER for an EC private key (RFC 5915 ECPrivateKey):
     /// SEQUENCE { INTEGER 1, OCTET STRING key, [0] P-256,
-    /// [1] BIT STRING publicKey }. This is the format
+    /// [1] BIT STRING publicKey }. `publicKeyPoint` MUST be the
+    /// 65-byte X9.63 uncompressed point (0x04 || X || Y) — pass
+    /// `P256.Signing.PublicKey.x963Representation`, NEVER
+    /// `rawRepresentation`: that is 64 bytes (X || Y, no 0x04
+    /// prefix) and produces a 120-byte DER that BoringSSL rejects
+    /// (run #232). This is the format
     /// `NIOSSLPrivateKey(bytes:format:.der)` is proven to accept
     /// for EC keys: swift-nio-ssl's own EC test key is SEC1, and
     /// the SEC1 bytes produced here are structurally identical

@@ -52,8 +52,14 @@ public final class TLSIdentityService: TLSIdentityServiceProtocol, @unchecked Se
     public func privateKeySEC1DER() async throws -> Data {
         let raw = try loadPrivateKeyRaw()
         let privateKey = try P256.Signing.PrivateKey(rawRepresentation: raw)
+        // x963Representation, NOT rawRepresentation: the public key's
+        // rawRepresentation is 64 bytes (X || Y, no 0x04 prefix) while
+        // SEC1 needs the 65-byte X9.63 uncompressed point (0x04 || X
+        // || Y). Passing rawRepresentation produced a 120-byte DER
+        // that BoringSSL rejects (run #232: the identity-material and
+        // private-key-parse step tests failed on it).
         return DERBuilder.sec1DER(privateKeyRaw: raw,
-                                  publicKeyPoint: privateKey.publicKey.rawRepresentation)
+                                  publicKeyPoint: privateKey.publicKey.x963Representation)
     }
 
     public func rotateIdentity() async throws -> TLSIdentity {
@@ -85,7 +91,13 @@ public final class TLSIdentityService: TLSIdentityServiceProtocol, @unchecked Se
         let notAfter = Calendar.current.date(byAdding: .day, value: Self.validityDays, to: notBefore) ?? notBefore.addingTimeInterval(365 * 24 * 3600)
         var serialBytes = Data((0..<8).map { _ in UInt8.random(in: 0...255) })
         serialBytes[0] &= 0x7F // clear the high bit (DER INTEGER stays non-negative)
-        let publicPoint = privateKey.publicKey.rawRepresentation // 65 bytes, 0x04 || X || Y
+        // x963Representation, NOT rawRepresentation: the public key's
+        // rawRepresentation is 64 bytes (X || Y, no 0x04 prefix) while
+        // the certificate's subjectPublicKeyInfo needs the 65-byte
+        // X9.63 uncompressed point (0x04 || X || Y). The old
+        // rawRepresentation call built a certificate whose public key
+        // was malformed (run #232).
+        let publicPoint = privateKey.publicKey.x963Representation // 65 bytes, 0x04 || X || Y
         let tbs = DERBuilder.tbsCertificate(commonName: commonName, serial: serialBytes, notBefore: notBefore,
                                             notAfter: notAfter, publicKeyPoint: publicPoint, lanIP: lanIP)
         let signature: P256.Signing.ECDSASignature
