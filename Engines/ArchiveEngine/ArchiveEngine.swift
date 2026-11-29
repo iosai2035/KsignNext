@@ -1,5 +1,4 @@
 import Foundation
-import Compression
 
 // MARK: - ZIP entry
 
@@ -92,7 +91,7 @@ public enum CRC32 {
 // "1.3.1"); the implementation is the system libz, which the app target
 // already links (OTHER_LDFLAGS contains "-lz"). Swift cannot see those C
 // symbols through the bridging header (this worker may not touch it), so
-// the three functions are declared here with @_silgen_name and resolved
+// the functions are declared here with @_silgen_name and resolved
 // by the linker against the already-linked libz. This is the same
 // technique used by production Swift codebases to call system C libraries
 // without a bridging header; libz is a public Apple-provided library
@@ -113,7 +112,7 @@ public enum CRC32 {
 // corrupting memory; (2) ArchiveEngineTests pins
 // MemoryLayout<CZlib.ZStream>.size == 112.
 // Future cleanup (coordinator decision, not this change): move these
-// three declarations into a tiny C bridge header and delete this enum;
+// declarations into a tiny C bridge header and delete this enum;
 // no other code in this file would change.
 
 enum CZlib {
@@ -183,16 +182,41 @@ enum CZlib {
 
     @_silgen_name("inflateEnd")
     static func inflateEnd(_ stream: UnsafeMutablePointer<ZStream>) -> CInt
+
+    // deflateInit2_ is a macro in zlib.h that forwards to this symbol
+    // with ZLIB_VERSION and sizeof(z_stream); it is declared explicitly
+    // here because Swift cannot expand C macros. The encoder uses the
+    // same system libz the decoder already uses, so encode and decode
+    // can never disagree about the stream format.
+    static let zDefaultCompression: CInt = -1
+    static let zDeflated: CInt = 8
+    static let zDefaultStrategy: CInt = 0
+
+    @_silgen_name("deflateInit2_")
+    static func deflateInit2(
+        _ stream: UnsafeMutablePointer<ZStream>,
+        _ level: CInt,
+        _ method: CInt,
+        _ windowBits: CInt,
+        _ memLevel: CInt,
+        _ strategy: CInt,
+        _ version: UnsafePointer<CChar>,
+        _ streamSize: CInt
+    ) -> CInt
+
+    @_silgen_name("deflate")
+    static func deflate(_ stream: UnsafeMutablePointer<ZStream>, _ flush: CInt) -> CInt
+
+    @_silgen_name("deflateEnd")
+    static func deflateEnd(_ stream: UnsafeMutablePointer<ZStream>) -> CInt
 }
 
 // MARK: - Raw deflate <-> zlib bridging (fixed)
 
-/// Raw-deflate encode/decode. Decoding goes through the vendored zlib
-/// with `inflateInit2(-15)` — raw deflate, no header, no trailer.
-/// Encoding still uses the Compression framework: the encoder builds a
-/// real zlib stream (with a correctly computed Adler-32), and stripping
-/// its 2-byte header and 4-byte trailer yields valid raw deflate, so
-/// the encode path was never broken and is carried over unchanged.
+/// Raw-deflate encode/decode. Both directions go through the vendored
+/// zlib — `deflateInit2(-15)` to encode, `inflateInit2(-15)` to decode —
+/// raw deflate, no header, no trailer, so encode and decode can never
+/// disagree about the stream format.
 public enum ZipCompression {
 
     /// Decodes a raw-deflate `data` block whose expected output is
@@ -330,32 +354,71 @@ public enum ZipCompression {
         }
     }
 
-    /// Encodes `data` as a raw-deflate block by encoding with zlib and
-    /// stripping the 2-byte header and 4-byte Adler-32 trailer.
+    /// Encodes `data` as a raw-deflate block with the vendored zlib
+    /// (`deflateInit2(-15)`) — the same library `inflateRawDeflate`
+    /// decodes with. (The previous implementation encoded with the
+    /// Compression framework and stripped the zlib header and Adler-32
+    /// trailer; that path was never verified by a test and its
+    /// round-trip failed, so it is replaced rather than patched.)
     public static func deflateRaw(_ data: Data) throws -> Data {
         if data.isEmpty { return Data([0x03, 0x00]) } // empty stored deflate block
-        let bound = data.count + 64
-        var encoded = Data(count: bound)
-        let encodedSize = encoded.withUnsafeMutableBytes { dst -> Int in
-            guard let dstPtr = dst.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
-            return data.withUnsafeBytes { src -> Int in
-                guard let srcPtr = src.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
-                return compression_encode_buffer(
-                    dstPtr,
-                    bound,
-                    srcPtr,
-                    data.count,
-                    nil,
-                    COMPRESSION_ZLIB
-                )
+        var stream = CZlib.ZStream()
+        // -15 windowBits = raw deflate (no zlib header, no Adler-32).
+        // deflateInit2_ validates the version string and the stream
+        // size and returns Z_VERSION_ERROR on mismatch.
+        let initResult = "1.3.1".withCString { version in
+            CZlib.deflateInit2(&stream, CZlib.zDefaultCompression, CZlib.zDeflated, -15, 8, CZlib.zDefaultStrategy, version, CInt(MemoryLayout<CZlib.ZStream>.size))
+        }
+        guard initResult == CZlib.zOK else {
+            throw AppError.ipa(.ioError("Failed to initialise the deflate encoder (encoder error \(initResult))."))
+        }
+        defer { _ = CZlib.deflateEnd(&stream) }
+
+        var output = Data()
+        output.reserveCapacity(data.count + 64)
+        return try data.withUnsafeBytes { rawInput in
+            guard let inputBase = rawInput.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                throw AppError.ipa(.ioError("Cannot access deflate input bytes."))
             }
+            stream.nextIn = inputBase
+            stream.availIn = UInt32(data.count)
+            let chunkSize = 64 * 1024
+            var chunk = [UInt8](repeating: 0, count: chunkSize)
+            try chunk.withUnsafeMutableBytes { rawChunk in
+                guard let chunkBase = rawChunk.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                    throw AppError.ipa(.ioError("Cannot access deflate output buffer."))
+                }
+                // deflate(Z_FINISH) is called until Z_STREAM_END: when
+                // the 64 KiB chunk fills first, deflate returns Z_OK
+                // and must be called again with a fresh buffer.
+                var idleIterations = 0
+                while true {
+                    stream.nextOut = chunkBase
+                    stream.availOut = UInt32(chunkSize)
+                    let status = CZlib.deflate(&stream, CZlib.zFinish)
+                    let produced = chunkSize - Int(stream.availOut)
+                    if produced > 0 {
+                        output.append(chunkBase, count: produced)
+                        idleIterations = 0
+                    }
+                    if status == CZlib.zStreamEnd { break }
+                    guard status == CZlib.zOK else {
+                        throw AppError.ipa(.ioError("Deflate encoding failed (encoder error \(status))."))
+                    }
+                    // Z_OK with no output and no input left means the
+                    // final block is pending on a fresh buffer; loop
+                    // again. The idle counter is a backstop for the
+                    // impossible case of no progress at all.
+                    if produced == 0 && stream.availIn == 0 {
+                        idleIterations += 1
+                        if idleIterations > 8 {
+                            throw AppError.ipa(.ioError("Deflate encoding made no progress."))
+                        }
+                    }
+                }
+            }
+            return output
         }
-        guard encodedSize > 6 else {
-            throw AppError.ipa(.ioError("Deflate encoding failed."))
-        }
-        encoded.count = encodedSize
-        // Strip zlib header (2 bytes) and Adler-32 trailer (4 bytes).
-        return encoded.subdata(in: 2..<(encodedSize - 4))
     }
 }
 

@@ -159,7 +159,16 @@ public final class CertificateEngine: CertificateEngineProtocol, @unchecked Send
             throw AppError.certificate(.invalidFormat(reason: keychainMessage(for: status)))
         }
         guard let imported = items as? [[String: Any]], let first = imported.first else {
-            throw AppError.certificate(.invalidFormat(reason: "The P12 file is empty."))
+            // A successful import that yields no identity means the P12
+            // holds no private key: SecPKCS12Import builds one item per
+            // identity, so a certificate-only P12 returns errSecSuccess
+            // with an empty items array. That is a missing-private-key
+            // failure, not a malformed file (design §B.10's "empty
+            // items → .invalidFormat" rule was written for a blob with
+            // no content at all; a P12 with a certificate but no key
+            // is the .missingPrivateKey case the design's own test
+            // list requires).
+            throw AppError.certificate(.missingPrivateKey)
         }
         guard let identityObject = first[kSecImportItemIdentity as String] as? AnyObject,
               CFGetTypeID(identityObject) == SecIdentityGetTypeID() else {
