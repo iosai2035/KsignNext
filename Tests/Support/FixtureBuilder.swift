@@ -106,6 +106,27 @@ enum FixtureBuilder {
             fileURL: fileURL, importedAt: importedAt)
     }
 
+    static func makeSigningOperationModel(
+        id: UUID = UUID(),
+        status: SigningOperationStatus = .succeeded,
+        startDate: Date = Date(),
+        endDate: Date? = Date(),
+        errorMessage: String? = nil,
+        outputPath: String? = "/Signed/com.example.test-signed-abcdef12.ipa",
+        outputSHA256: String? = String(repeating: "c", count: 64),
+        outputSizeBytes: Int64? = 1_234_567,
+        bundleIdentifier: String? = "com.example.test",
+        certificateID: UUID? = nil,
+        provisioningProfileID: UUID? = nil
+    ) -> SigningOperationModel {
+        SigningOperationModel(
+            id: id, status: status, startDate: startDate, endDate: endDate,
+            errorMessage: errorMessage, outputPath: outputPath,
+            outputSHA256: outputSHA256, outputSizeBytes: outputSizeBytes,
+            bundleIdentifier: bundleIdentifier, certificateID: certificateID,
+            provisioningProfileID: provisioningProfileID)
+    }
+
     // MARK: - Synthetic DER builder (incl. the R-M1 large-arc OID)
 
     /// DER length octets (short form below 128, long form above).
@@ -266,9 +287,13 @@ final class InMemoryCoreDataStack {
         return attribute
     }
 
-    /// Programmatic model v2 (same entity + attribute names as
-    /// `Data/Persistence/KsignNext.xcdatamodeld` v2, §B.6), so the
+    /// Programmatic model v3 (same entity + attribute names as
+    /// `Data/Persistence/KsignNext.xcdatamodeld` v3, §B.6), so the
     /// repository tests do not depend on the model file landing first.
+    /// The v2 entities use the mapper names "Certificate" /
+    /// "ProvisioningProfile" (run #125 fix: the old
+    /// "CertificateEntity" / "ProvisioningProfileEntity" names made
+    /// the test runner crash on the first repository test).
     static func makeModel() -> NSManagedObjectModel {
         let certificate = NSEntityDescription()
         certificate.name = "Certificate"
@@ -312,9 +337,380 @@ final class InMemoryCoreDataStack {
             attribute("fileURL", type: .stringAttributeType),
             attribute("importedAt", type: .dateAttributeType, optional: false),
         ]
+        let operation = NSEntityDescription()
+        operation.name = "SigningOperation"
+        operation.managedObjectClassName = "NSManagedObject"
+        operation.properties = [
+            attribute("id", type: .UUIDAttributeType, optional: false),
+            attribute("status", type: .stringAttributeType, optional: false),
+            attribute("startDate", type: .dateAttributeType, optional: false),
+            attribute("endDate", type: .dateAttributeType),
+            attribute("errorMessage", type: .stringAttributeType),
+            attribute("outputPath", type: .stringAttributeType),
+            attribute("outputSHA256", type: .stringAttributeType),
+            attribute("outputSizeBytes", type: .integer64AttributeType),
+            attribute("bundleIdentifier", type: .stringAttributeType),
+            attribute("certificateID", type: .UUIDAttributeType),
+            attribute("provisioningProfileID", type: .UUIDAttributeType),
+        ]
+        let certOperations = NSRelationshipDescription()
+        certOperations.name = "signingOperations"
+        certOperations.destinationEntity = operation
+        certOperations.minCount = 0
+        certOperations.maxCount = 0 // to-many
+        certOperations.deleteRule = .nullifyDeleteRule
+        certOperations.isOptional = true
+        let certInverse = NSRelationshipDescription()
+        certInverse.name = "certificate"
+        certInverse.destinationEntity = certificate
+        certInverse.minCount = 0
+        certInverse.maxCount = 1
+        certInverse.deleteRule = .nullifyDeleteRule
+        certInverse.isOptional = true
+        certOperations.inverseRelationship = certInverse
+        certInverse.inverseRelationship = certOperations
+        certificate.properties.append(certOperations)
+        operation.properties.append(certInverse)
+        let profileOperations = NSRelationshipDescription()
+        profileOperations.name = "signingOperations"
+        profileOperations.destinationEntity = operation
+        profileOperations.minCount = 0
+        profileOperations.maxCount = 0 // to-many
+        profileOperations.deleteRule = .nullifyDeleteRule
+        profileOperations.isOptional = true
+        let profileInverse = NSRelationshipDescription()
+        profileInverse.name = "profile"
+        profileInverse.destinationEntity = profile
+        profileInverse.minCount = 0
+        profileInverse.maxCount = 1
+        profileInverse.deleteRule = .nullifyDeleteRule
+        profileInverse.isOptional = true
+        profileOperations.inverseRelationship = profileInverse
+        profileInverse.inverseRelationship = profileOperations
+        profile.properties.append(profileOperations)
+        operation.properties.append(profileInverse)
         let model = NSManagedObjectModel()
-        model.entities = [certificate, profile]
+        model.entities = [certificate, profile, operation]
         return model
+    }
+
+    // MARK: - Minimal Mach-O builder (thin arm64 + fat)
+
+    /// Little-endian helpers for the Mach-O builder below.
+    private static func u32(_ value: UInt32) -> Data {
+        Data([UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF),
+              UInt8((value >> 16) & 0xFF), UInt8((value >> 24) & 0xFF)])
+    }
+
+    private static func u64(_ value: UInt64) -> Data {
+        Data([UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF),
+              UInt8((value >> 16) & 0xFF), UInt8((value >> 24) & 0xFF),
+              UInt8((value >> 32) & 0xFF), UInt8((value >> 40) & 0xFF),
+              UInt8((value >> 48) & 0xFF), UInt8((value >> 56) & 0xFF)])
+    }
+
+    private static func u32be(_ value: UInt32) -> Data {
+        Data([UInt8((value >> 24) & 0xFF), UInt8((value >> 16) & 0xFF),
+              UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)])
+    }
+
+    /// A 16-byte NUL-padded segment/section name.
+    private static func paddedName(_ name: String) -> Data {
+        var data = Data(name.utf8)
+        data.count = min(data.count, 16)
+        if data.count < 16 { data.append(Data(count: 16 - data.count)) }
+        return data
+    }
+
+    /// Builds a minimal thin 64-bit Mach-O for MachOEngineTests.
+    /// `freeSpace` is the bytes between the end of the load commands
+    /// and the `__text` section; `hasCodeSignature` adds an
+    /// LC_CODE_SIGNATURE command; `encrypted` adds
+    /// LC_ENCRYPTION_INFO_64 with cryptid 1. `cpuType` defaults to
+    /// arm64 (0x0100000C); pass 0x01000007 for an x86_64-only binary.
+    static func makeMachO(freeSpace: Int = 64, hasCodeSignature: Bool = false,
+                          encrypted: Bool = false, cpuType: Int32 = 0x0100000C) -> Data {
+        // Sizes first: the __text offset depends on sizeofcmds.
+        let dylibName = Data("/usr/lib/libSystem.B.dylib\0".utf8)
+        let dylibNamePadded = dylibName + Data(count: 32 - dylibName.count) // 32 bytes
+        var commands = Data()
+        // LC_SEGMENT_64 __TEXT (72) + section_64 __text (80) = 152.
+        // LC_SEGMENT_64 __LINKEDIT (72). LC_LOAD_DYLIB (24 + 32 = 56).
+        // LC_MAIN (24). Optional: LC_CODE_SIGNATURE (16),
+        // LC_ENCRYPTION_INFO_64 (24).
+        let sizeofcmds = 152 + 72 + 56 + 24 + (hasCodeSignature ? 16 : 0) + (encrypted ? 24 : 0)
+        let textOffset = 32 + sizeofcmds + freeSpace
+        // __TEXT segment + __text section.
+        commands.append(u32(0x19)) // LC_SEGMENT_64
+        commands.append(u32(152))
+        commands.append(paddedName("__TEXT"))
+        commands.append(u64(0x100000000)) // vmaddr
+        commands.append(u64(0x1000)) // vmsize
+        commands.append(u64(0)) // fileoff
+        commands.append(u64(UInt64(textOffset + 4))) // filesize
+        commands.append(u32(7)) // maxprot
+        commands.append(u32(5)) // initprot
+        commands.append(u32(1)) // nsects
+        commands.append(u32(0)) // flags
+        commands.append(paddedName("__text"))
+        commands.append(paddedName("__TEXT"))
+        commands.append(u64(0x100000000 + UInt64(textOffset))) // addr
+        commands.append(u64(4)) // size
+        commands.append(u32(UInt32(textOffset))) // offset
+        commands.append(u32(2)) // align
+        commands.append(u32(0)) // reloff
+        commands.append(u32(0)) // nreloc
+        commands.append(u32(0x80000400)) // flags
+        commands.append(u32(0)) // reserved1
+        commands.append(u32(0)) // reserved2
+        commands.append(u32(0)) // reserved3
+        // __LINKEDIT segment (no sections).
+        commands.append(u32(0x19))
+        commands.append(u32(72))
+        commands.append(paddedName("__LINKEDIT"))
+        commands.append(u64(0x100001000))
+        commands.append(u64(0))
+        commands.append(u64(UInt64(textOffset + 4))) // fileoff
+        commands.append(u64(0)) // filesize
+        commands.append(u32(7))
+        commands.append(u32(1))
+        commands.append(u32(0)) // nsects
+        commands.append(u32(0))
+        // LC_LOAD_DYLIB libSystem.
+        commands.append(u32(0xC))
+        commands.append(u32(56))
+        commands.append(u32(24)) // name offset
+        commands.append(u32(0)) // timestamp
+        commands.append(u32(0)) // current_version
+        commands.append(u32(0)) // compatibility_version
+        commands.append(dylibNamePadded)
+        // LC_MAIN.
+        commands.append(u32(0x80000028))
+        commands.append(u32(24))
+        commands.append(u64(UInt64(textOffset))) // entryoff
+        commands.append(u64(0)) // stacksize
+        if hasCodeSignature {
+            commands.append(u32(0x1D)) // LC_CODE_SIGNATURE
+            commands.append(u32(16))
+            commands.append(u32(0)) // dataoff
+            commands.append(u32(0)) // datasize
+        }
+        if encrypted {
+            commands.append(u32(0x2C)) // LC_ENCRYPTION_INFO_64
+            commands.append(u32(24))
+            commands.append(u32(0)) // cryptoff
+            commands.append(u32(0)) // cryptsize
+            commands.append(u32(1)) // cryptid
+            commands.append(u32(0)) // pad
+        }
+        assert(commands.count == sizeofcmds, "sizeofcmds mismatch: \(commands.count) vs \(sizeofcmds)")
+        let ncmds = 4 + (hasCodeSignature ? 1 : 0) + (encrypted ? 1 : 0)
+        var macho = Data()
+        macho.append(u32(0xFEEDFACF)) // MH_MAGIC_64
+        macho.append(u32(UInt32(bitPattern: cpuType)))
+        macho.append(u32(0)) // cpusubtype
+        macho.append(u32(2)) // MH_EXECUTE
+        macho.append(u32(UInt32(ncmds)))
+        macho.append(u32(UInt32(sizeofcmds)))
+        macho.append(u32(0)) // flags
+        macho.append(u32(0)) // reserved
+        macho.append(commands)
+        macho.append(Data(count: freeSpace))
+        macho.append(Data([0xC0, 0x03, 0x5F, 0xD6])) // `ret`
+        return macho
+    }
+
+    /// Builds a fat Mach-O from thin slices (each a `(cpuType,
+    /// data)` pair). Offsets are 4-byte aligned; all header fields
+    /// are big-endian on disk.
+    static func makeFatMachO(slices: [(cpuType: Int32, data: Data)]) -> Data {
+        var out = Data()
+        out.append(u32be(0xCAFEBABE))
+        out.append(u32be(UInt32(slices.count)))
+        var offset = 8 + slices.count * 20
+        var table = Data()
+        var bodies = Data()
+        for slice in slices {
+            offset = (offset + 3) & ~3 // 4-byte align
+            table.append(u32be(UInt32(bitPattern: slice.cpuType)))
+            table.append(u32be(0)) // cpusubtype
+            table.append(u32be(UInt32(offset)))
+            table.append(u32be(UInt32(slice.data.count)))
+            table.append(u32be(2)) // align 2^2
+            let bodyStart = 8 + slices.count * 20 + bodies.count
+            bodies.append(Data(count: offset - bodyStart))
+            bodies.append(slice.data)
+            offset += slice.data.count
+        }
+        out.append(table)
+        out.append(bodies)
+        return out
+    }
+}
+
+// MARK: - Fake Phase 2 engines (deterministic, protocol-based)
+
+final class FakeSigningEngine: SigningEngineProtocol, @unchecked Sendable {
+    var result: SignedResult?
+    var errorToThrow: AppError?
+    var verifyReport = VerificationReport(passed: true)
+    var verifyError: AppError?
+    var signCalls: [SigningRequest] = []
+    var cancelledIDs: [UUID] = []
+    var cleanedUpIDs: [UUID] = []
+    /// When true, `sign` writes dummy bytes to the request's output
+    /// URL first, so callers can prove the output is deleted on a
+    /// later failure (the use case's verification-failure path).
+    var createOutputFile = false
+
+    func sign(_ request: SigningRequest,
+              progress: @escaping @Sendable (SigningProgress) -> Void) async throws -> SignedResult {
+        signCalls.append(request)
+        progress(SigningProgress(operationID: request.operationID, stage: .preparing, progress: 0.05, message: "Preparing"))
+        progress(SigningProgress(operationID: request.operationID, stage: .signing, progress: 0.65, message: "Signing"))
+        if let errorToThrow { throw errorToThrow }
+        if createOutputFile {
+            try? Data("signed".utf8).write(to: request.outputURL)
+        }
+        guard let result else {
+            return SignedResult(outputURL: request.outputURL, sha256: String(repeating: "d", count: 64),
+                                sizeBytes: 12_345, bundleIdentifier: request.configuration.bundleIdentifier,
+                                duration: 1.5)
+        }
+        return result
+    }
+
+    func verify(_ signedURL: URL, bundleIdentifier: String, expectProfile: Bool) async throws -> VerificationReport {
+        if let verifyError { throw verifyError }
+        return verifyReport
+    }
+
+    func cancel(operationID: UUID) async { cancelledIDs.append(operationID) }
+    func cleanup(operationID: UUID) async { cleanedUpIDs.append(operationID) }
+}
+
+final class FakeIPAEngine: IPAEngineProtocol, @unchecked Sendable {
+    var appInfo = AppInfo(bundleIdentifier: "com.example.test", displayName: "Test",
+                          version: "1.0", build: "1", executableName: "Test",
+                          appName: "Test.app",
+                          architectures: [MachOArchitecture(cpuType: 0x0100000C, cpuSubtype: 0, is64Bit: true)],
+                          hasCodeSignature: false)
+    var errorToThrow: AppError?
+    var inspectCalls: [URL] = []
+
+    func inspect(ipaURL: URL) async throws -> AppInfo {
+        inspectCalls.append(ipaURL)
+        if let errorToThrow { throw errorToThrow }
+        return appInfo
+    }
+}
+
+final class FakeVerificationEngine: VerificationEngineProtocol, @unchecked Sendable {
+    var report = VerificationReport(passed: true)
+    var errorToThrow: AppError?
+    var verifyCalls: [(URL, String, Bool)] = []
+
+    func verify(signedIPAURL: URL, expectedBundleIdentifier: String, expectProfile: Bool) async throws -> VerificationReport {
+        verifyCalls.append((signedIPAURL, expectedBundleIdentifier, expectProfile))
+        if let errorToThrow { throw errorToThrow }
+        return report
+    }
+}
+
+final class FakeInstallationServer: InstallationServerProtocol, @unchecked Sendable {
+    var running = false
+    var loopbackPort = 4001
+    var lanPort = 4002
+    var servedFiles: [InstallationServerFile] = []
+    var stopCalls = 0
+    var startLoopbackError: AppError?
+    var startLANError: AppError?
+
+    var isRunning: Bool { running }
+    var loopbackBaseURL: URL? { running ? URL(string: "http://127.0.0.1:\(loopbackPort)") : nil }
+    var lanBaseURL: URL? { running ? URL(string: "https://192.168.1.2:\(lanPort)") : nil }
+
+    func startLoopback(serving files: [InstallationServerFile], timeout: TimeInterval) async throws -> URL {
+        if let startLoopbackError { throw startLoopbackError }
+        servedFiles.append(contentsOf: files)
+        running = true
+        return URL(string: "http://127.0.0.1:\(loopbackPort)")!
+    }
+
+    func startLAN(serving files: [InstallationServerFile], tlsCertificateDER: Data,
+                  tlsPrivateKeyPKCS8DER: Data, timeout: TimeInterval) async throws -> URL {
+        if let startLANError { throw startLANError }
+        servedFiles.append(contentsOf: files)
+        running = true
+        return URL(string: "https://192.168.1.2:\(lanPort)")!
+    }
+
+    func serve(file: InstallationServerFile) async throws { servedFiles.append(file) }
+
+    func stop() async {
+        stopCalls += 1
+        running = false
+        servedFiles.removeAll()
+    }
+}
+
+final class FakeTLSIdentityService: TLSIdentityServiceProtocol, @unchecked Sendable {
+    var identity = TLSIdentity(certificateDER: Data(count: 10), fingerprintSHA256: String(repeating: "e", count: 64),
+                               notBefore: Date(), notAfter: Date().addingTimeInterval(365 * 86_400),
+                               commonName: "Test Device", lanIP: "192.168.1.2")
+    var privateKeyDER = Data(count: 32)
+    var currentIdentityError: AppError?
+    var rotateCalls = 0
+    var storedFingerprintValue: String? = String(repeating: "e", count: 64)
+
+    func currentIdentity() async throws -> TLSIdentity {
+        if let currentIdentityError { throw currentIdentityError }
+        return identity
+    }
+
+    func privateKeyPKCS8DER() async throws -> Data { privateKeyDER }
+
+    func rotateIdentity() async throws -> TLSIdentity {
+        rotateCalls += 1
+        identity = TLSIdentity(certificateDER: Data(count: 11),
+                               fingerprintSHA256: String(repeating: "f", count: 64),
+                               notBefore: Date(), notAfter: Date().addingTimeInterval(365 * 86_400),
+                               commonName: "Test Device", lanIP: "192.168.1.2")
+        storedFingerprintValue = identity.fingerprintSHA256
+        return identity
+    }
+
+    func storedFingerprint() -> String? { storedFingerprintValue }
+}
+
+final class FakeSigningOperationRepository: SigningOperationRepositoryProtocol, @unchecked Sendable {
+    private(set) var records: [UUID: SigningOperationModel] = [:]
+    var errorToThrow: AppError?
+    var deleteError: AppError?
+    var saveCalls = 0
+
+    func fetchAll() async throws -> [SigningOperationModel] {
+        if let errorToThrow { throw errorToThrow }
+        return records.values.sorted { $0.startDate > $1.startDate }
+    }
+
+    func fetch(id: UUID) async throws -> SigningOperationModel? {
+        if let errorToThrow { throw errorToThrow }
+        return records[id]
+    }
+
+    func save(_ operation: SigningOperationModel) async throws {
+        saveCalls += 1
+        if let errorToThrow { throw errorToThrow }
+        records[operation.id] = operation
+    }
+
+    func delete(id: UUID) async throws {
+        if let deleteError { throw deleteError }
+        if let errorToThrow { throw errorToThrow }
+        guard records.removeValue(forKey: id) != nil else {
+            throw AppError.storage(.notFound(id: id.uuidString))
+        }
     }
 }
 
