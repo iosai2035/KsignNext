@@ -152,7 +152,7 @@ final class CertificateEngineTests: XCTestCase {
             FixtureBuilder.makeCertificateModel(),
             FixtureBuilder.makeCertificateModel(expirationDate: Date().addingTimeInterval(-1)),
             FixtureBuilder.makeCertificateModel(notBefore: Date().addingTimeInterval(86_400)),
-            FixtureBuilder.makeCertificateModel(expirationDate: nil, notBefore: nil),
+            FixtureBuilder.makeCertificateModel(notBefore: nil, expirationDate: nil),
             FixtureBuilder.makeCertificateModel(fingerprint: ""),
         ]
         for model in models {

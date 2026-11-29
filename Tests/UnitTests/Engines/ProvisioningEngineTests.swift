@@ -183,8 +183,8 @@ final class ProvisioningEngineTests: XCTestCase {
         let development = try await engine.parseProvisioningProfile(at: fixture("development.mobileprovision"))
         XCTAssertEqual(development.kind, .development)
         let adhocData = FixtureBuilder.syntheticProfileData(
-            getTaskAllow: false,
-            provisionedDevices: [String(repeating: "A", count: 40)])
+            provisionedDevices: [String(repeating: "A", count: 40)],
+            getTaskAllow: false)
         let adhocURL = try writeProfile(adhocData, named: "adhoc.mobileprovision")
         let adhoc = try await engine.parseProvisioningProfile(at: adhocURL)
         XCTAssertEqual(adhoc.kind, .adhoc)

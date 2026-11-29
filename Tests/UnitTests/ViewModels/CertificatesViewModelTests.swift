@@ -38,8 +38,8 @@ final class CertificatesViewModelTests: XCTestCase {
     @MainActor
     private func makeViewModel() -> CertificatesViewModel {
         let container = DependencyContainer(
-            files: fileManager,
             keychain: keychain,
+            files: fileManager,
             taskRegistry: TaskRegistry()
         )
         container.certificateRepository = certificateRepository
