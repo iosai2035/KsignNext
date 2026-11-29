@@ -15,7 +15,12 @@ import NIOSSL
 ///
 /// Serving rules: only registered routes are served (anything else
 /// is 404), GET only (anything else is 405), files are streamed
-/// with `FileRegion` (kernel sendfile — no whole-file buffering).
+/// with `FileRegion` (kernel sendfile — no whole-file buffering)
+/// on the loopback listener; on the TLS listener the file is
+/// streamed as `ByteBuffer` chunks instead, because
+/// `NIOSSLHandler` only accepts `ByteBuffer` writes — a
+/// `FileRegion` traps with `fatalError` in `unwrapOutboundIn`
+/// (run #233: the first real TLS fetch killed the test host).
 /// There is no shared per-request state map: request state lives
 /// in the per-channel handler instance, so closing a channel drops
 /// it — the R-L3 leak (a `pendingHeads` map never cleaned on
@@ -219,7 +224,11 @@ public final class NIOInstallationServer: InstallationServerProtocol, @unchecked
                 // One handler instance per channel: a handler may
                 // only belong to a single pipeline, and its
                 // per-request state must die with its channel.
-                let handler = InstallHTTPHandler(registry: registry)
+                // FileRegion (sendfile) works on the loopback
+                // listener only; the TLS pipeline cannot encrypt a
+                // FileRegion (NIOSSLHandler traps on it), so the
+                // LAN handler streams ByteBuffer chunks instead.
+                let handler = InstallHTTPHandler(registry: registry, supportsFileRegion: tls == nil)
                 if let tls {
                     return channel.pipeline.addHandler(NIOSSLServerHandler(context: tls)).flatMap {
                         channel.pipeline.configureHTTPServerPipeline(withErrorHandling: true)
@@ -282,14 +291,22 @@ private final class FileRegistry: @unchecked Sendable {
 
 /// One instance per channel: all request state lives here, so a
 /// closed channel drops its state with it (the R-L3 fix).
+/// `supportsFileRegion` is false on the TLS listener: NIOSSLHandler
+/// accepts `ByteBuffer` writes only, and a `FileRegion` written
+/// into its pipeline traps with `fatalError` in `unwrapOutboundIn`
+/// (swift-nio-ssl 2.37.8 `NIOSSLHandler.write` -> `bufferWrite(data:
+/// ByteBuffer, ...)`), killing the process — so the TLS handler
+/// streams the file as `ByteBuffer` chunks instead.
 private final class InstallHTTPHandler: ChannelInboundHandler, RemovableChannelHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
     private let registry: FileRegistry
+    private let supportsFileRegion: Bool
 
-    init(registry: FileRegistry) {
+    init(registry: FileRegistry, supportsFileRegion: Bool) {
         self.registry = registry
+        self.supportsFileRegion = supportsFileRegion
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -330,13 +347,12 @@ private final class InstallHTTPHandler: ChannelInboundHandler, RemovableChannelH
             sendHeadOnly(HTTPResponseHead(version: head.version, status: .notFound), context: context)
             return
         }
-        let handle = NIOFileHandle(descriptor: fileDescriptor)
         let size: Int
         do {
             let attributes = try FileManager.default.attributesOfItem(atPath: path)
             size = Int((attributes[.size] as? NSNumber)?.int64Value ?? 0)
         } catch {
-            try? handle.close()
+            close(fileDescriptor)
             sendHeadOnly(HTTPResponseHead(version: head.version, status: .internalServerError), context: context)
             return
         }
@@ -344,11 +360,37 @@ private final class InstallHTTPHandler: ChannelInboundHandler, RemovableChannelH
         headers.add(name: "Content-Type", value: file.contentType)
         headers.add(name: "Content-Length", value: "\(size)")
         context.write(wrapOutboundOut(.head(HTTPResponseHead(version: head.version, status: .ok, headers: headers))), promise: nil)
-        let region = FileRegion(fileHandle: handle, readerIndex: 0, endIndex: size)
-        context.writeAndFlush(wrapOutboundOut(.body(.fileRegion(region)))).whenComplete { _ in
-            try? handle.close()
+        if supportsFileRegion {
+            // Loopback: kernel sendfile, no whole-file buffering.
+            let handle = NIOFileHandle(descriptor: fileDescriptor)
+            let region = FileRegion(fileHandle: handle, readerIndex: 0, endIndex: size)
+            context.writeAndFlush(wrapOutboundOut(.body(.fileRegion(region)))).whenComplete { _ in
+                try? handle.close()
+            }
+            context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
+        } else {
+            // TLS: stream the file as 64 KiB ByteBuffer chunks.
+            // A FileRegion here would trap (fatalError) inside
+            // NIOSSLHandler, killing the process (run #233).
+            let fileHandle = FileHandle(fileDescriptor: fileDescriptor, closeOnDealloc: true)
+            defer { try? fileHandle.close() }
+            var remaining = size
+            while remaining > 0 {
+                let count = min(64 * 1024, remaining)
+                guard let chunk = try? fileHandle.read(upToCount: count), !chunk.isEmpty else {
+                    // A short/failed read mid-body: close the channel;
+                    // the Content-Length mismatch tells the client the
+                    // body is incomplete.
+                    context.close(promise: nil)
+                    return
+                }
+                var buffer = context.channel.allocator.buffer(capacity: chunk.count)
+                buffer.writeBytes(chunk)
+                context.write(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
+                remaining -= chunk.count
+            }
+            context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
         }
-        context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
     }
 
     private func sendHeadOnly(_ head: HTTPResponseHead, context: ChannelHandlerContext) {
